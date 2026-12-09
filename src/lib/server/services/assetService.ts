@@ -3,7 +3,7 @@ import QRCode from 'qrcode';
 import type { AssetStatus, Prisma } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { writeAuditLog, type DbTx } from '$lib/server/audit';
-import { lockGlobalGuard } from '$lib/server/locks';
+import { lockGlobalGuard, lockLoan } from '$lib/server/locks';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { isValidAssetStatusTransition } from '$lib/shared/enums';
 import { AppError } from '$lib/shared/errors';
@@ -623,7 +623,21 @@ export async function changeAssetSpecialStatus(
 	const now = new Date();
 
 	const updated = await prisma.$transaction(async (tx) => {
-		// Klaim atomik status + version untuk mencegah balapan transisi status khusus (#2)
+		// Bila barang sedang BORROWED, ambil kunci L3 (loanId ASC) SEBELUM menyentuh L5 (Asset) agar bebas deadlock dengan returnLoanItem / handover
+		if (existing.status === 'BORROWED') {
+			const openItems = await tx.loanItem.findMany({
+				where: { assetId: id, returnedAt: null },
+				select: { loanId: true }
+			});
+			const distinctLoanIds = Array.from(new Set(openItems.map((i) => i.loanId))).sort((a, b) =>
+				a.localeCompare(b)
+			);
+			for (const activeLoanId of distinctLoanIds) {
+				await lockLoan(tx, activeLoanId);
+			}
+		}
+
+		// Klaim atomik status + version untuk mencegah balapan transisi status khusus (L5)
 		const claimed = await tx.asset.updateMany({
 			where: {
 				id,

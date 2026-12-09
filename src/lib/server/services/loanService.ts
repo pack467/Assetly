@@ -1,6 +1,7 @@
 import { Prisma, type LoanStatus } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { runInTx, writeAuditLog, type DbTx } from '$lib/server/audit';
+import { lockLoan } from '$lib/server/locks';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { createEvidenceSignedUrl } from '$lib/server/storage';
 import { isValidAssetStatusTransition } from '$lib/shared/enums';
@@ -266,24 +267,24 @@ export async function createLoan(
 								item.accessoryChecks && item.accessoryChecks.length > 0
 									? item.accessoryChecks
 									: asset.accessories.map((acc) => ({
-											name: acc.name,
-											quantity: acc.quantity,
-											outOk: true
-										}));
+										name: acc.name,
+										quantity: acc.quantity,
+										outOk: true
+									}));
 
 							return {
 								assetId: item.assetId,
 								checkoutEvidenceId: item.checkoutEvidenceId ?? input.evidenceId ?? null,
 								...(checksToCreate.length > 0
 									? {
-											accessoryChecks: {
-												create: checksToCreate.map((c) => ({
-													name: c.name,
-													quantity: c.quantity ?? 1,
-													outOk: c.outOk ?? true
-												}))
-											}
+										accessoryChecks: {
+											create: checksToCreate.map((c) => ({
+												name: c.name,
+												quantity: c.quantity ?? 1,
+												outOk: c.outOk ?? true
+											}))
 										}
+									}
 									: {})
 							};
 						})
@@ -449,7 +450,57 @@ export async function returnLoanItem(
 	const now = new Date();
 
 	const result = await runInTx(outerTx, async (tx) => {
-		// 3. Kunci & pastikan satu Evidence hanya boleh dipakai sekali di dalam transaksi (L4)
+		// 1. Kunci eksklusif tingkat pinjaman (L3) agar terserialisasi penuh dengan return paralel, handover, dan penetapan LOST
+		await lockLoan(tx, existingItem.loanId);
+
+		const freshItem = await tx.loanItem.findUnique({
+			where: { id: loanItemId },
+			include: {
+				loan: true,
+				asset: true
+			}
+		});
+		if (!freshItem) {
+			throw new AppError('NOT_FOUND', 'Data item peminjaman tidak ditemukan.');
+		}
+
+		assertCan(actor, 'loan:return', { borrowerId: freshItem.loan.borrowerId });
+
+		if (freshItem.returnedAt !== null) {
+			if (freshItem.returnEvidenceId === input.evidenceId) {
+				const existingLoan = await tx.loan.findUniqueOrThrow({
+					where: { id: freshItem.loanId },
+					include: LOAN_DETAIL_INCLUDE
+				});
+				return {
+					loanItem: freshItem,
+					asset: freshItem.asset,
+					loan: existingLoan
+				};
+			}
+
+			throw new AppError(
+				'INVALID_STATUS_TRANSITION',
+				'Barang ini sudah dikembalikan sebelumnya.',
+				{ returnedAt: freshItem.returnedAt.toISOString() }
+			);
+		}
+
+		if (freshItem.loan.status !== 'ACTIVE') {
+			throw new AppError(
+				'INVALID_STATUS_TRANSITION',
+				`Peminjaman berstatus ${freshItem.loan.status} tidak dapat diproses pengembaliannya.`
+			);
+		}
+
+		if (!isValidAssetStatusTransition(freshItem.asset.status, nextAssetStatus)) {
+			throw new AppError(
+				'INVALID_STATUS_TRANSITION',
+				`Transisi status barang dari ${freshItem.asset.status} ke ${nextAssetStatus} tidak sah.`
+			);
+		}
+
+		// 2. Kunci & pastikan satu Evidence hanya boleh dipakai sekali di dalam transaksi (L4)
 		await validateAndAssertEvidenceUnused(tx, {
 			actor,
 			evidenceIds: [input.evidenceId],
@@ -457,7 +508,8 @@ export async function returnLoanItem(
 			actionLabel: 'pengembalian'
 		});
 
-		const claimed = await tx.loanItem.updateMany({
+		// 3. Klaim atomik pengembalian LoanItem (returnedAt: null)
+		const claimedItem = await tx.loanItem.updateMany({
 			where: {
 				id: loanItemId,
 				returnedAt: null
@@ -470,7 +522,7 @@ export async function returnLoanItem(
 			}
 		});
 
-		if (claimed.count === 0) {
+		if (claimedItem.count === 0) {
 			throw new AppError(
 				'INVALID_STATUS_TRANSITION',
 				'Barang ini sudah dikembalikan sebelumnya (klaim atomik gagal).'
@@ -502,12 +554,28 @@ export async function returnLoanItem(
 			});
 		}
 
-		const updatedAsset = await tx.asset.update({
-			where: { id: existingItem.assetId },
+		// 4. Klaim atomik status & versi Asset (L5) agar tidak pernah menimpa status LOST / perubahan paralel lain
+		const claimedAsset = await tx.asset.updateMany({
+			where: {
+				id: freshItem.assetId,
+				status: freshItem.asset.status,
+				version: freshItem.asset.version
+			},
 			data: {
 				status: nextAssetStatus,
 				version: { increment: 1 }
 			}
+		});
+
+		if (claimedAsset.count === 0) {
+			throw new AppError(
+				'INVALID_STATUS_TRANSITION',
+				'Status atau versi barang telah berubah oleh proses lain.'
+			);
+		}
+
+		const updatedAsset = await tx.asset.findUniqueOrThrow({
+			where: { id: freshItem.assetId }
 		});
 
 		await writeAuditLog(tx, {
@@ -515,7 +583,7 @@ export async function returnLoanItem(
 			action: 'LOAN_ITEM_RETURNED',
 			entityType: 'LoanItem',
 			entityId: loanItemId,
-			before: { returnedAt: null, assetStatus: existingItem.asset.status },
+			before: { returnedAt: null, assetStatus: freshItem.asset.status },
 			after: {
 				returnedAt: now.toISOString(),
 				returnCondition: input.returnCondition,
@@ -529,11 +597,11 @@ export async function returnLoanItem(
 			actorId: actor.id,
 			action: 'ASSET_STATUS_CHANGED',
 			entityType: 'Asset',
-			entityId: existingItem.assetId,
-			before: { status: existingItem.asset.status },
+			entityId: freshItem.assetId,
+			before: { status: freshItem.asset.status },
 			after: {
 				status: nextAssetStatus,
-				loanId: existingItem.loanId,
+				loanId: freshItem.loanId,
 				returnCondition: input.returnCondition
 			},
 			ip: ip ?? null
@@ -541,36 +609,40 @@ export async function returnLoanItem(
 
 		const remainingActiveCount = await tx.loanItem.count({
 			where: {
-				loanId: existingItem.loanId,
+				loanId: freshItem.loanId,
 				returnedAt: null
 			}
 		});
 
-		let updatedLoan = await tx.loan.findUniqueOrThrow({
-			where: { id: existingItem.loanId },
-			include: LOAN_DETAIL_INCLUDE
-		});
-
 		if (remainingActiveCount === 0) {
-			updatedLoan = await tx.loan.update({
-				where: { id: existingItem.loanId },
+			const claimedLoan = await tx.loan.updateMany({
+				where: {
+					id: freshItem.loanId,
+					status: 'ACTIVE'
+				},
 				data: {
 					status: 'COMPLETED',
 					completedAt: now
-				},
-				include: LOAN_DETAIL_INCLUDE
+				}
 			});
 
-			await writeAuditLog(tx, {
-				actorId: actor.id,
-				action: 'LOAN_COMPLETED',
-				entityType: 'Loan',
-				entityId: existingItem.loanId,
-				before: { status: 'ACTIVE' },
-				after: { status: 'COMPLETED', completedAt: now.toISOString() },
-				ip: ip ?? null
-			});
+			if (claimedLoan.count > 0) {
+				await writeAuditLog(tx, {
+					actorId: actor.id,
+					action: 'LOAN_COMPLETED',
+					entityType: 'Loan',
+					entityId: freshItem.loanId,
+					before: { status: 'ACTIVE' },
+					after: { status: 'COMPLETED', completedAt: now.toISOString() },
+					ip: ip ?? null
+				});
+			}
 		}
+
+		const updatedLoan = await tx.loan.findUniqueOrThrow({
+			where: { id: freshItem.loanId },
+			include: LOAN_DETAIL_INCLUDE
+		});
 
 		return {
 			loanItem: updatedItem,
@@ -806,8 +878,8 @@ export async function listLoans(
 			? {}
 			: actor.role === 'OFFICER'
 				? {
-						OR: [{ createdById: actor.id }, { borrowerId: actor.id }]
-					}
+					OR: [{ createdById: actor.id }, { borrowerId: actor.id }]
+				}
 				: { borrowerId: actor.id };
 
 	const where: Prisma.LoanWhereInput = {
@@ -816,10 +888,10 @@ export async function listLoans(
 		...(params.borrowerId && actor.role === 'ADMIN' ? { borrowerId: params.borrowerId } : {}),
 		...(params.overdueOnly
 			? {
-					status: 'ACTIVE',
-					expectedReturnAt: { lt: now },
-					items: { some: { returnedAt: null } }
-				}
+				status: 'ACTIVE',
+				expectedReturnAt: { lt: now },
+				items: { some: { returnedAt: null } }
+			}
 			: {})
 	};
 

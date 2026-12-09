@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '../src/lib/server/db';
 import type { PolicyUser } from '../src/lib/server/policy';
 import { uploadEvidence } from '../src/lib/server/services/evidenceService';
+import { changeAssetSpecialStatus } from '../src/lib/server/services/assetService';
 import { createLoan, returnLoanItem } from '../src/lib/server/services/loanService';
 import { createHandover, confirmHandover } from '../src/lib/server/services/handoverService';
 import {
@@ -370,6 +371,91 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 					returnCondition: 'NORMAL',
 					evidenceId: evRet.id
 				});
+			}
+		});
+	});
+
+	describe('3. Klaim Atomik & Konkurensi returnLoanItem vs Pengembalian Ganda & Status LOST (#4)', () => {
+		it('menjamin hanya tepat satu returnLoanItem paralel (DAMAGED vs NORMAL) yang menang dan mencegah penimpaan status LOST oleh pengembalian paralel', async () => {
+			// A. Balapan pengembalian ganda paralel: Petugas (DAMAGED) vs Peminjam (NORMAL)
+			const asset1 = await mintAsset('Laptop Race Double Return #4');
+			const evOut1 = await mintEvidence(borrowerA, 'CHECKOUT');
+			const loan1 = await createLoan(borrowerA, {
+				assetId: asset1.id,
+				evidenceId: evOut1.id,
+				purpose: 'Uji Race Double Return',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString()
+			});
+			const item1Id = loan1.loan.items[0].id;
+
+			const [evRetOfficer, evRetBorrower] = await Promise.all([
+				mintEvidence(officerActor, 'RETURN'),
+				mintEvidence(borrowerA, 'RETURN')
+			]);
+
+			const doubleReturnResults = await Promise.allSettled([
+				returnLoanItem(officerActor, item1Id, {
+					returnCondition: 'DAMAGED',
+					damageNote: 'Engsel layar patah saat dikembalikan',
+					evidenceId: evRetOfficer.id
+				}),
+				returnLoanItem(borrowerA, item1Id, {
+					returnCondition: 'NORMAL',
+					evidenceId: evRetBorrower.id
+				})
+			]);
+
+			const fulfilledA = doubleReturnResults.filter((r) => r.status === 'fulfilled');
+			const rejectedA = doubleReturnResults.filter(
+				(r): r is PromiseRejectedResult => r.status === 'rejected'
+			);
+			expect(fulfilledA).toHaveLength(1);
+			expect(rejectedA).toHaveLength(1);
+			expect(rejectedA[0].reason).toMatchObject({ code: 'INVALID_STATUS_TRANSITION' });
+
+			const returnLogsCount = await prisma.auditLog.count({
+				where: { entityType: 'LoanItem', entityId: item1Id, action: 'LOAN_ITEM_RETURNED' }
+			});
+			expect(returnLogsCount).toBe(1);
+
+			// B. Balapan returnLoanItem (NORMAL) vs Admin changeAssetSpecialStatus (LOST)
+			const asset2 = await mintAsset('Laptop Race Return vs LOST #4');
+			const evOut2 = await mintEvidence(borrowerA, 'CHECKOUT');
+			const loan2 = await createLoan(borrowerA, {
+				assetId: asset2.id,
+				evidenceId: evOut2.id,
+				purpose: 'Uji Race Return vs LOST',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString()
+			});
+			const item2Id = loan2.loan.items[0].id;
+			const evRet2 = await mintEvidence(borrowerA, 'RETURN');
+
+			const lostRaceResults = await Promise.allSettled([
+				changeAssetSpecialStatus(adminActor, asset2.id, {
+					status: 'LOST',
+					note: 'Dilaporkan hilang oleh tim keamanan gedung'
+				}),
+				returnLoanItem(borrowerA, item2Id, {
+					returnCondition: 'NORMAL',
+					evidenceId: evRet2.id
+				})
+			]);
+
+			const fulfilledB = lostRaceResults.filter((r) => r.status === 'fulfilled');
+			const rejectedB = lostRaceResults.filter(
+				(r): r is PromiseRejectedResult => r.status === 'rejected'
+			);
+			expect(fulfilledB).toHaveLength(1);
+			expect(rejectedB).toHaveLength(1);
+			expect(rejectedB[0].reason).toMatchObject({ code: 'INVALID_STATUS_TRANSITION' });
+
+			const finalAsset2 = await prisma.asset.findUniqueOrThrow({ where: { id: asset2.id } });
+			const finalItem2 = await prisma.loanItem.findUniqueOrThrow({ where: { id: item2Id } });
+			// Bila Admin LOST menang, returnCondition adalah null dan status aset WAJIB tetap LOST (tidak boleh tertimpa AVAILABLE!)
+			if (finalItem2.returnCondition === null) {
+				expect(finalAsset2.status).toBe('LOST');
+			} else {
+				expect(finalAsset2.status).toBe('AVAILABLE');
 			}
 		});
 	});
