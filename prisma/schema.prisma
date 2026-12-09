@@ -133,6 +133,8 @@ model Session {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([userId, revokedAt, expiresAt])
+  @@index([expiresAt])
 }
 
 // ---------------------------------------------------------------------
@@ -188,8 +190,11 @@ model Asset {
   loanItems    LoanItem[]
   tickets      MaintenanceTicket[]
 
+  // Catatan SQL Migration: memiliki partial unique index `asset_serial_number_ci_unique` pada LOWER(BTRIM("serialNumber")) WHERE "serialNumber" IS NOT NULL AND BTRIM("serialNumber") <> ''
   @@index([status])
   @@index([categoryId])
+  @@index([homeLocationId])
+  @@index([nextMaintenanceAt])
 }
 
 model AccessoryTemplate {
@@ -293,6 +298,8 @@ model LoanItem {
   shiftItems       ShiftItem[]
   tickets          MaintenanceTicket[]
 
+  // Catatan SQL Migration: memiliki partial unique index `one_active_loan_per_asset` ("assetId" WHERE "returnedAt" IS NULL),
+  // `loan_item_checkout_evidence_unique` ("checkoutEvidenceId" WHERE NOT NULL), dan `loan_item_return_evidence_unique` ("returnEvidenceId" WHERE NOT NULL)
   @@index([assetId])
   @@index([loanId])
 }
@@ -326,7 +333,10 @@ model Handover {
   receiver User      @relation("HandoverReceiver", fields: [receiverId], references: [id])
   evidence Evidence? @relation(fields: [evidenceId], references: [id])
 
+  // Catatan SQL Migration: memiliki partial unique index `handover_evidence_unique` ("evidenceId" WHERE NOT NULL)
   @@index([loanId])
+  @@index([giverId])
+  @@index([receiverId])
 }
 
 // ---------------------------------------------------------------------
@@ -344,6 +354,7 @@ model Shift {
   user  User        @relation(fields: [userId], references: [id])
   items ShiftItem[]
 
+  // Catatan SQL Migration: memiliki partial unique index `one_open_shift_per_user` ("userId" WHERE "status" = 'OPEN')
   @@index([userId, status])
 }
 
@@ -407,10 +418,14 @@ model AuditLog {
   ip         String?
   createdAt  DateTime @default(now())
 
-  actor User? @relation(fields: [actorId], references: [id])
+  actor User? @relation(fields: [actorId], references: [id], onDelete: Restrict)
 
+  // Catatan SQL Migration: memiliki trigger append-only `audit_log_no_update` + `audit_log_no_truncate`,
+  // serta partial expression index `audit_log_shift_evidence_idx` pada (("after"->>'evidenceId')) untuk tutup shift
   @@index([entityType, entityId])
   @@index([createdAt])
+  @@index([action, createdAt])
+  @@index([actorId, createdAt])
 }
 
 // ---------------------------------------------------------------------

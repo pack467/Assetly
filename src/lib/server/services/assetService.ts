@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import type { AssetStatus, Prisma } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { writeAuditLog, type DbTx } from '$lib/server/audit';
+import { lockGlobalGuard } from '$lib/server/locks';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { isValidAssetStatusTransition } from '$lib/shared/enums';
 import { AppError } from '$lib/shared/errors';
@@ -29,8 +30,8 @@ export async function generateQrSvg(qrToken: string): Promise<string> {
 }
 
 export async function generateNextAssetCode(tx: DbTx): Promise<string> {
-	// Kunci advisory tingkat transaksi agar pembangkitan kode otomatis AST-XXXX bebas tabrakan pada pembuatan/impor paralel
-	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('asset_code_seq'))`;
+	// Kunci advisory tingkat transaksi (L1) agar pembangkitan kode otomatis AST-XXXX bebas tabrakan pada pembuatan/impor paralel
+	await lockGlobalGuard(tx, 'asset_code_seq');
 
 	const latest = await tx.asset.findMany({
 		where: { code: { startsWith: 'AST-' } },

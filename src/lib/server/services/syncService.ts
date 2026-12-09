@@ -2,6 +2,7 @@ import { ZodError } from 'zod';
 import { Prisma, type PrismaClient, type SyncStatus } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { writeAuditLog, type DbTx } from '$lib/server/audit';
+import { lockSyncOp } from '$lib/server/locks';
 import type { PolicyUser } from '$lib/server/policy';
 import { AppError, type ErrorCode } from '$lib/shared/errors';
 import { createLoanSchema, returnLoanItemSchema } from '$lib/shared/schemas/loan';
@@ -278,7 +279,7 @@ async function recordFailedSyncOperationSeparately(
 	try {
 		return await dbClient.$transaction(
 			async (errTx) => {
-				await errTx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${op.clientOpId}))`;
+				await lockSyncOp(errTx, op.clientOpId);
 
 				const { record, alreadyExisted } = await saveSyncOperationInTx(errTx, {
 					actorId: actor.id,
@@ -337,8 +338,8 @@ async function processSingleSyncOperationWithLock(
 	try {
 		return await dbClient.$transaction(
 			async (lockTx) => {
-				// 1. Kunci eksklusif tingkat transaksi PostgreSQL per clientOpId
-				await lockTx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${op.clientOpId}))`;
+				// 1. Kunci eksklusif tingkat transaksi PostgreSQL per clientOpId (L0)
+				await lockSyncOp(lockTx, op.clientOpId);
 
 				// 2. Cek apakah clientOpId sudah pernah tercatat di SyncOperation
 				const existingSyncOp = await lockTx.syncOperation.findUnique({
