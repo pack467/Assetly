@@ -1,7 +1,7 @@
 import { Prisma, type LoanStatus } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { runInTx, writeAuditLog, type DbTx } from '$lib/server/audit';
-import { lockLoan } from '$lib/server/locks';
+import { lockLoan, lockSyncOp, lockUsers } from '$lib/server/locks';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { createEvidenceSignedUrl } from '$lib/server/storage';
 import { isValidAssetStatusTransition } from '$lib/shared/enums';
@@ -171,7 +171,50 @@ export async function createLoan(
 	});
 
 	try {
-		const createdLoan = await runInTx(outerTx, async (tx) => {
+		const txResult = await runInTx(outerTx, async (tx) => {
+			// 1. Kunci idempotensi clientOpId (L0) bila dipanggil langsung di luar transaksi /sync
+			if (!outerTx && input.clientOpId) {
+				await lockSyncOp(tx, input.clientOpId);
+				const existingInTx = await tx.loan.findUnique({
+					where: { clientOpId: input.clientOpId },
+					include: LOAN_DETAIL_INCLUDE
+				});
+				if (existingInTx) {
+					if (existingInTx.borrowerId !== borrowerId && existingInTx.createdById !== actor.id) {
+						throw new AppError(
+							'DUPLICATE_OPERATION',
+							'clientOpId sudah digunakan oleh operasi pengguna lain.'
+						);
+					}
+					return { loan: existingInTx, idempotentReplay: true };
+				}
+			}
+
+			// 2. Kunci & validasi keberadaan serta status aktif pelaku dan peminjam di dalam transaksi (L2) (#13)
+			await lockUsers(tx, [actor.id, borrowerId]);
+			const targetUserIds = Array.from(new Set([actor.id, borrowerId]));
+			const freshUsers = await tx.user.findMany({
+				where: { id: { in: targetUserIds } },
+				select: { id: true, isActive: true }
+			});
+			const freshUserMap = new Map(freshUsers.map((u) => [u.id, u]));
+
+			const freshActor = freshUserMap.get(actor.id);
+			if (!freshActor || !freshActor.isActive) {
+				throw new AppError('UNAUTHENTICATED', 'Akun pengguna sudah tidak aktif.');
+			}
+
+			const freshBorrower = freshUserMap.get(borrowerId);
+			if (!freshBorrower || !freshBorrower.isActive) {
+				throw new AppError(
+					'VALIDATION_ERROR',
+					freshBorrower
+						? 'Akun peminjam sedang tidak aktif dan tidak dapat menerima pinjaman.'
+						: 'Akun peminjam tidak ditemukan.',
+					{ field: 'borrowerId' }
+				);
+			}
+
 			// 3. Kunci & validasi ulang satu Evidence hanya boleh dipakai sekali di dalam transaksi (L4)
 			await validateAndAssertEvidenceUnused(tx, {
 				actor,
@@ -325,13 +368,10 @@ export async function createLoan(
 				});
 			}
 
-			return loan;
+			return { loan, idempotentReplay: false };
 		});
 
-		return {
-			loan: createdLoan,
-			idempotentReplay: false
-		};
+		return txResult;
 	} catch (err) {
 		if (err instanceof AppError) throw err;
 
@@ -344,6 +384,12 @@ export async function createLoan(
 					include: LOAN_DETAIL_INCLUDE
 				});
 				if (existing) {
+					if (existing.borrowerId !== borrowerId && existing.createdById !== actor.id) {
+						throw new AppError(
+							'DUPLICATE_OPERATION',
+							'clientOpId sudah digunakan oleh operasi pengguna lain.'
+						);
+					}
 					return { loan: existing, idempotentReplay: true };
 				}
 			}
@@ -689,7 +735,32 @@ export async function approveLoan(
 
 	const now = new Date();
 	const updated = await prisma.$transaction(async (tx) => {
+		// Kunci user (L2) lalu pinjaman (L3) sebelum klaim status dan barang (L5) (#13)
+		await lockUsers(tx, [adminActor.id, existing.borrowerId]);
 		await lockLoan(tx, loanId);
+
+		const [freshAdmin, freshBorrower] = await Promise.all([
+			tx.user.findUnique({
+				where: { id: adminActor.id },
+				select: { id: true, isActive: true, role: true }
+			}),
+			tx.user.findUnique({
+				where: { id: existing.borrowerId },
+				select: { id: true, isActive: true }
+			})
+		]);
+
+		if (!freshAdmin || !freshAdmin.isActive || freshAdmin.role !== 'ADMIN') {
+			throw new AppError('FORBIDDEN', 'Akun Admin pelaku sudah tidak aktif atau tidak berwenang.');
+		}
+		if (!freshBorrower || !freshBorrower.isActive) {
+			throw new AppError(
+				'INVALID_STATUS_TRANSITION',
+				'Peminjaman tidak dapat disetujui karena akun peminjam sudah tidak aktif.',
+				{ borrowerId: existing.borrowerId },
+				409
+			);
+		}
 
 		// Klaim atomik status Loan PENDING_APPROVAL -> ACTIVE (#8)
 		const claimedLoan = await tx.loan.updateMany({

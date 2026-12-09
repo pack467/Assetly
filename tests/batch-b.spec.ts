@@ -4,7 +4,14 @@ import { prisma } from '../src/lib/server/db';
 import type { PolicyUser } from '../src/lib/server/policy';
 import { uploadEvidence } from '../src/lib/server/services/evidenceService';
 import { changeAssetSpecialStatus } from '../src/lib/server/services/assetService';
-import { createLoan, returnLoanItem, getDashboardSummary } from '../src/lib/server/services/loanService';
+import {
+	createLoan,
+	returnLoanItem,
+	approveLoan,
+	rejectLoan,
+	getDashboardSummary
+} from '../src/lib/server/services/loanService';
+import { updateUser } from '../src/lib/server/services/userService';
 import * as handoverServiceModule from '../src/lib/server/services/handoverService';
 import {
 	createHandover,
@@ -905,6 +912,258 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 						returnCondition: 'NORMAL',
 						evidenceId: evRet.id
 					});
+				}
+			}
+		});
+	});
+
+	describe('8. Validasi User Aktif di Dalam Transaksi & Serialisasi TOCTOU createLoan / approveLoan / shiftService / userService (#13)', () => {
+		it('menolak borrowerId tidak ada / nonaktif di createLoan & approveLoan, menolak kebocoran clientOpId lintas user, menolak responsibleUserId fiktif di closeShift (400 bukan 500 P2003), dan memblokir deaktivasi petugas bershift OPEN', async () => {
+			const asset = await mintAsset('Laptop Validasi User #13');
+			const expectedReturnAt = new Date(Date.now() + 86400_000).toISOString();
+
+			// 1a. createLoan dengan UUID borrowerId yang tidak ada -> wajib 400 VALIDATION_ERROR (bukan 500 P2003)
+			const evMissingBorrower = await mintEvidence(officerActor, 'CHECKOUT');
+			await expect(
+				createLoan(officerActor, {
+					borrowerId: randomUUID(),
+					assetId: asset.id,
+					evidenceId: evMissingBorrower.id,
+					purpose: 'Borrower Tidak Ada #13',
+					expectedReturnAt
+				})
+			).rejects.toMatchObject({
+				code: 'VALIDATION_ERROR',
+				status: 400
+			});
+
+			// 1b. createLoan atas nama user yang sudah nonaktif -> wajib 400 VALIDATION_ERROR
+			const inactiveUser = await prisma.user.create({
+				data: {
+					name: 'Peminjam Nonaktif #13',
+					email: `inactive-b13-${randomUUID().slice(0, 8)}@itam.local`,
+					passwordHash: 'hash',
+					role: 'BORROWER',
+					isActive: false
+				}
+			});
+			const evInactiveBorrower = await mintEvidence(officerActor, 'CHECKOUT');
+			await expect(
+				createLoan(officerActor, {
+					borrowerId: inactiveUser.id,
+					assetId: asset.id,
+					evidenceId: evInactiveBorrower.id,
+					purpose: 'Borrower Nonaktif #13',
+					expectedReturnAt
+				})
+			).rejects.toMatchObject({
+				code: 'VALIDATION_ERROR',
+				status: 400
+			});
+
+			// 2. approveLoan saat peminjam dinonaktifkan setelah mengajukan PENDING_APPROVAL -> wajib 409 INVALID_STATUS_TRANSITION
+			const approvalCat = await prisma.category.create({
+				data: {
+					name: `Kategori Approval #13 ${randomUUID().slice(0, 6)}`,
+					requiresApproval: true
+				}
+			});
+			const approvalAsset = await prisma.asset.create({
+				data: {
+					code: `AST-AP13-${randomUUID().slice(0, 8).toUpperCase()}`,
+					qrToken: `qr-ap13-${randomUUID()}`,
+					name: 'Kamera Butuh Approval #13',
+					categoryId: approvalCat.id,
+					homeLocationId: testLocationId,
+					status: 'AVAILABLE'
+				}
+			});
+			const pendingBorrowerDb = await prisma.user.create({
+				data: {
+					name: 'Peminjam Pending Lalu Nonaktif #13',
+					email: `pend-b13-${randomUUID().slice(0, 8)}@itam.local`,
+					passwordHash: 'hash',
+					role: 'BORROWER',
+					isActive: true
+				}
+			});
+			const pendingBorrowerActor: PolicyUser = {
+				id: pendingBorrowerDb.id,
+				role: 'BORROWER',
+				isActive: true
+			};
+			const evPending = await mintEvidence(pendingBorrowerActor, 'CHECKOUT');
+			const pendingLoanRes = await createLoan(pendingBorrowerActor, {
+				assetId: approvalAsset.id,
+				evidenceId: evPending.id,
+				purpose: 'Uji Approve Nonaktif #13',
+				expectedReturnAt
+			});
+			expect(pendingLoanRes.loan.status).toBe('PENDING_APPROVAL');
+
+			// Nonaktifkan di DB (simulasi atau bypass) lalu coba approveLoan
+			await prisma.user.update({
+				where: { id: pendingBorrowerDb.id },
+				data: { isActive: false }
+			});
+
+			await expect(approveLoan(adminActor, pendingLoanRes.loan.id)).rejects.toMatchObject({
+				code: 'INVALID_STATUS_TRANSITION',
+				status: 409
+			});
+			// Tolak pinjaman agar barang kembali bebas
+			await rejectLoan(adminActor, pendingLoanRes.loan.id, 'Akun peminjam sudah nonaktif');
+
+			// 3. Balapan clientOpId yang sama dari 2 user berbeda secara paralel -> tidak boleh membocorkan Loan pemenang ke user kedua
+			const sharedClientOpId = `collide-op13-${randomUUID()}`;
+			const [assetOpA, assetOpB] = await Promise.all([
+				mintAsset('Barang Collide OpA #13'),
+				mintAsset('Barang Collide OpB #13')
+			]);
+			const [evOpA, evOpB] = await Promise.all([
+				mintEvidence(borrowerA, 'CHECKOUT'),
+				mintEvidence(borrowerB, 'CHECKOUT')
+			]);
+
+			const opOutcomes = await Promise.allSettled([
+				createLoan(borrowerA, {
+					assetId: assetOpA.id,
+					evidenceId: evOpA.id,
+					purpose: 'Collide ClientOp User A',
+					expectedReturnAt,
+					clientOpId: sharedClientOpId
+				}),
+				createLoan(borrowerB, {
+					assetId: assetOpB.id,
+					evidenceId: evOpB.id,
+					purpose: 'Collide ClientOp User B',
+					expectedReturnAt,
+					clientOpId: sharedClientOpId
+				})
+			]);
+
+			const opFulfilled = opOutcomes.filter((o) => o.status === 'fulfilled');
+			const opRejected = opOutcomes.filter(
+				(o): o is PromiseRejectedResult => o.status === 'rejected'
+			);
+			expect(opFulfilled).toHaveLength(1);
+			expect(opRejected).toHaveLength(1);
+			expect(opRejected[0].reason).toMatchObject({
+				code: 'DUPLICATE_OPERATION',
+				status: 409
+			});
+
+			const wonOpLoan = (
+				opFulfilled[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof createLoan>>>
+			).value.loan;
+			const wonOpActor = wonOpLoan.borrowerId === borrowerA.id ? borrowerA : borrowerB;
+
+			// 4. closeShift dengan responsibleUserId fiktif (selagi wonOpLoan aktif) -> wajib 400 VALIDATION_ERROR (bukan 500 P2003)
+			// dan updateUser menonaktifkan petugas saat masih punya shift OPEN -> wajib 409 INVALID_STATUS_TRANSITION
+			const shiftOfficerDb = await prisma.user.create({
+				data: {
+					name: 'Petugas Shift #13',
+					email: `off-s13-${randomUUID().slice(0, 8)}@itam.local`,
+					passwordHash: 'hash',
+					role: 'OFFICER',
+					isActive: true
+				}
+			});
+			const shiftOfficerActor: PolicyUser = {
+				id: shiftOfficerDb.id,
+				role: 'OFFICER',
+				isActive: true
+			};
+			const openedShift = await openShift(shiftOfficerActor, { note: 'Shift Uji #13' });
+
+			try {
+				await expect(
+					updateUser(adminActor, shiftOfficerDb.id, { isActive: false })
+				).rejects.toMatchObject({
+					code: 'INVALID_STATUS_TRANSITION',
+					status: 409
+				});
+
+				const allOutstanding = await getActiveOutstandingLoanItems();
+				const bogusItems = allOutstanding.map((item) => ({
+					loanItemId: item.loanItemId,
+					reason: 'Masih dipakai lembur #13',
+					responsibleUserId:
+						item.loanItemId === wonOpLoan.items[0].id
+							? randomUUID()
+							: item.defaultResponsibleUserId
+				}));
+
+				await expect(
+					closeShift(shiftOfficerActor, openedShift.shift.id, { items: bogusItems })
+				).rejects.toMatchObject({
+					code: 'VALIDATION_ERROR',
+					status: 400
+				});
+			} finally {
+				const validOutstanding = await getActiveOutstandingLoanItems();
+				await closeShift(shiftOfficerActor, openedShift.shift.id, {
+					items: validOutstanding.map((item) => ({
+						loanItemId: item.loanItemId,
+						reason: 'Penutupan bersih shift uji #13',
+						responsibleUserId: item.defaultResponsibleUserId
+					}))
+				});
+				const evRetOp = await mintEvidence(wonOpActor, 'RETURN');
+				await returnLoanItem(wonOpActor, wonOpLoan.items[0].id, {
+					returnCondition: 'NORMAL',
+					evidenceId: evRetOp.id
+				});
+			}
+		});
+
+		it('mencegah TOCTOU paralel (Promise.allSettled) antara updateUser(isActive: false) dan createLoan sehingga user nonaktif tidak pernah memegang pinjaman ACTIVE', async () => {
+			const expectedReturnAt = new Date(Date.now() + 86400_000).toISOString();
+
+			for (let round = 0; round < 5; round++) {
+				const raceUser = await prisma.user.create({
+					data: {
+						name: `Peminjam Race TOCTOU #13 R${round}`,
+						email: `race13-${round}-${randomUUID().slice(0, 8)}@itam.local`,
+						passwordHash: 'hash',
+						role: 'BORROWER',
+						isActive: true
+					}
+				});
+				const raceAsset = await mintAsset(`Barang Race TOCTOU #13 R${round}`);
+				const raceEv = await mintEvidence(officerActor, 'CHECKOUT');
+
+				await Promise.allSettled([
+					updateUser(adminActor, raceUser.id, { isActive: false }),
+					createLoan(officerActor, {
+						borrowerId: raceUser.id,
+						assetId: raceAsset.id,
+						evidenceId: raceEv.id,
+						purpose: `Balapan Deaktivasi vs Pinjam R${round}`,
+						expectedReturnAt
+					})
+				]);
+
+				const finalUser = await prisma.user.findUniqueOrThrow({ where: { id: raceUser.id } });
+				const activeLoansForRaceUser = await prisma.loan.findMany({
+					where: {
+						borrowerId: raceUser.id,
+						status: { in: ['ACTIVE', 'PENDING_APPROVAL'] }
+					},
+					include: { items: true }
+				});
+
+				// Invarian BR-16 mutlak: TIDAK BOLEH terjadi user berakhir nonaktif sekaligus memegang pinjaman aktif!
+				expect(finalUser.isActive === false && activeLoansForRaceUser.length > 0).toBe(false);
+
+				for (const l of activeLoansForRaceUser) {
+					for (const li of l.items) {
+						const evRet = await mintEvidence(officerActor, 'RETURN');
+						await returnLoanItem(officerActor, li.id, {
+							returnCondition: 'NORMAL',
+							evidenceId: evRet.id
+						});
+					}
 				}
 			}
 		});

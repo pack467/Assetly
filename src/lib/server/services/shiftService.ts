@@ -1,6 +1,7 @@
 import type { Prisma, ShiftStatus } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { runInTx, writeAuditLog, type DbTx } from '$lib/server/audit';
+import { lockShiftForUser, lockUsers } from '$lib/server/locks';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { AppError } from '$lib/shared/errors';
 import { validateAndAssertEvidenceUnused } from './evidenceService';
@@ -161,8 +162,23 @@ export async function openShift(
 	const officerActor = actor;
 
 	const created = await runInTx(outerTx, async (tx) => {
-		const lockKey = `shift_open:${officerActor.id}`;
-		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+		await lockUsers(tx, [officerActor.id]);
+		await lockShiftForUser(tx, officerActor.id);
+
+		const freshOfficer = await tx.user.findUnique({
+			where: { id: officerActor.id },
+			select: { id: true, isActive: true, role: true }
+		});
+		if (
+			!freshOfficer ||
+			!freshOfficer.isActive ||
+			(freshOfficer.role !== 'OFFICER' && freshOfficer.role !== 'ADMIN')
+		) {
+			throw new AppError(
+				'FORBIDDEN',
+				'Akun petugas sudah dinonaktifkan atau tidak lagi berwenang membuka shift.'
+			);
+		}
 
 		const existingOpen = await tx.shift.findFirst({
 			where: {
@@ -331,9 +347,6 @@ export async function closeShift(
 		);
 	}
 
-	// Bagian 7.4 langkah 1 & BR-12: Server menghitung LoanItem aktif yang masih keluar dari database
-	const outstandingItems = await getActiveOutstandingLoanItems(db);
-
 	const reasonByLoanItemId = new Map<
 		string,
 		{ reason: string; responsibleUserId: string | null | undefined }
@@ -346,12 +359,16 @@ export async function closeShift(
 		string,
 		{ reason: string; responsibleUserId: string | null | undefined }
 	>();
+	const explicitResponsibleIds: string[] = [];
 
 	for (const item of input.items ?? []) {
 		const entry = {
 			reason: item.reason.trim(),
 			responsibleUserId: item.responsibleUserId
 		};
+		if (item.responsibleUserId) {
+			explicitResponsibleIds.push(item.responsibleUserId);
+		}
 		if (item.loanItemId) {
 			reasonByLoanItemId.set(item.loanItemId, entry);
 		}
@@ -363,47 +380,14 @@ export async function closeShift(
 		}
 	}
 
-	function resolveProvidedReason(activeItem: (typeof outstandingItems)[number]) {
-		return (
-			reasonByLoanItemId.get(activeItem.loanItemId) ??
-			reasonByAssetId.get(activeItem.asset.id) ??
-			reasonByAssetCode.get(activeItem.asset.code.toUpperCase())
-		);
-	}
-
-	// BR-12: Tiap barang yang belum kembali wajib diberi alasan (alasan untuk barang yang sudah kembali otomatis diabaikan)
-	const missingLoanItemCodes: string[] = [];
-	const missingAssets: Array<{
-		loanItemId: string;
-		assetId: string;
-		assetCode: string;
-		assetName: string;
-	}> = [];
-	for (const activeItem of outstandingItems) {
-		const provided = resolveProvidedReason(activeItem);
-		if (!provided || provided.reason.length < 3) {
-			missingLoanItemCodes.push(activeItem.asset.code);
-			missingAssets.push({
-				loanItemId: activeItem.loanItemId,
-				assetId: activeItem.asset.id,
-				assetCode: activeItem.asset.code,
-				assetName: activeItem.asset.name
-			});
-		}
-	}
-
-	if (missingLoanItemCodes.length > 0) {
-		throw new AppError(
-			'VALIDATION_ERROR',
-			`Terdapat ${missingLoanItemCodes.length} barang yang masih keluar dan wajib diberi alasan sebelum menutup shift (${missingLoanItemCodes.join(', ')}) (BR-12).`,
-			{ missingAssetCodes: missingLoanItemCodes, missingAssets }
-		);
-	}
-
 	const now = new Date();
 
 	const closed = await runInTx(outerTx, async (tx) => {
-		// Bila tutup shift melampirkan foto bukti (evidenceId), terapkan aturan Evidence yang sama
+		// 1. Kunci user terkait (L2) lalu kunci shift petugas (L3) (#13)
+		await lockUsers(tx, [officerActor.id, existingShift.userId, ...explicitResponsibleIds]);
+		await lockShiftForUser(tx, existingShift.userId);
+
+		// 2. Bila tutup shift melampirkan foto bukti (evidenceId), terapkan aturan Evidence di L4
 		if (input.evidenceId) {
 			await validateAndAssertEvidenceUnused(tx, {
 				actor: officerActor,
@@ -413,7 +397,102 @@ export async function closeShift(
 			});
 		}
 
-		// Klaim atomik transisi OPEN -> CLOSED sebelum menyisipkan ShiftItem agar dua request paralel tidak membuat ShiftItem ganda (#4)
+		const freshActor = await tx.user.findUnique({
+			where: { id: officerActor.id },
+			select: { id: true, isActive: true, role: true }
+		});
+		if (!freshActor || !freshActor.isActive) {
+			throw new AppError('UNAUTHENTICATED', 'Akun petugas pelaku sudah tidak aktif.');
+		}
+		if (isForceCloseByAdmin && freshActor.role !== 'ADMIN') {
+			throw new AppError(
+				'FORBIDDEN',
+				'Hanya ADMIN yang berhak melakukan penutupan shift darurat atas nama petugas.'
+			);
+		}
+
+		// 3. Bagian 7.4 langkah 1 & BR-12: Hitung LoanItem aktif di dalam transaksi setelah kunci diambil (#13)
+		const outstandingItems = await getActiveOutstandingLoanItems(tx);
+
+		function resolveProvidedReason(activeItem: (typeof outstandingItems)[number]) {
+			return (
+				reasonByLoanItemId.get(activeItem.loanItemId) ??
+				reasonByAssetId.get(activeItem.asset.id) ??
+				reasonByAssetCode.get(activeItem.asset.code.toUpperCase())
+			);
+		}
+
+		// BR-12: Tiap barang yang belum kembali wajib diberi alasan (alasan untuk barang yang sudah kembali otomatis diabaikan)
+		const missingLoanItemCodes: string[] = [];
+		const missingAssets: Array<{
+			loanItemId: string;
+			assetId: string;
+			assetCode: string;
+			assetName: string;
+		}> = [];
+		for (const activeItem of outstandingItems) {
+			const provided = resolveProvidedReason(activeItem);
+			if (!provided || provided.reason.length < 3) {
+				missingLoanItemCodes.push(activeItem.asset.code);
+				missingAssets.push({
+					loanItemId: activeItem.loanItemId,
+					assetId: activeItem.asset.id,
+					assetCode: activeItem.asset.code,
+					assetName: activeItem.asset.name
+				});
+			}
+		}
+
+		if (missingLoanItemCodes.length > 0) {
+			throw new AppError(
+				'VALIDATION_ERROR',
+				`Terdapat ${missingLoanItemCodes.length} barang yang masih keluar dan wajib diberi alasan sebelum menutup shift (${missingLoanItemCodes.join(', ')}) (BR-12).`,
+				{ missingAssetCodes: missingLoanItemCodes, missingAssets }
+			);
+		}
+
+		// 4. Validasi keberadaan dan status aktif responsibleUserId di dalam transaksi agar tidak melempar 500 P2003 (#13)
+		if (outstandingItems.length > 0) {
+			const resolvedResponsibleIds = Array.from(
+				new Set(
+					outstandingItems.map((activeItem) => {
+						const provided = resolveProvidedReason(activeItem)!;
+						return provided.responsibleUserId ?? activeItem.defaultResponsibleUserId;
+					})
+				)
+			);
+			const respUsers = await tx.user.findMany({
+				where: { id: { in: resolvedResponsibleIds } },
+				select: { id: true, isActive: true }
+			});
+			const respUserMap = new Map(respUsers.map((u) => [u.id, u]));
+
+			for (const activeItem of outstandingItems) {
+				const provided = resolveProvidedReason(activeItem)!;
+				const targetRespId = provided.responsibleUserId ?? activeItem.defaultResponsibleUserId;
+				const respUser = respUserMap.get(targetRespId);
+				if (!respUser) {
+					throw new AppError(
+						'VALIDATION_ERROR',
+						'Pengguna penanggung jawab barang (responsibleUserId) tidak ditemukan.',
+						{ field: 'responsibleUserId', responsibleUserId: targetRespId }
+					);
+				}
+				if (
+					provided.responsibleUserId &&
+					provided.responsibleUserId !== activeItem.defaultResponsibleUserId &&
+					!respUser.isActive
+				) {
+					throw new AppError(
+						'VALIDATION_ERROR',
+						'Pengguna penanggung jawab barang (responsibleUserId) yang dipilih sedang tidak aktif.',
+						{ field: 'responsibleUserId', responsibleUserId: targetRespId }
+					);
+				}
+			}
+		}
+
+		// 5. Klaim atomik transisi OPEN -> CLOSED sebelum menyisipkan ShiftItem agar dua request paralel tidak membuat ShiftItem ganda (#4)
 		const claimed = await tx.shift.updateMany({
 			where: {
 				id: shiftId,

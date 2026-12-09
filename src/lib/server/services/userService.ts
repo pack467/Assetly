@@ -1,5 +1,6 @@
 import { prisma } from '$lib/server/db';
 import { writeAuditLog } from '$lib/server/audit';
+import { lockGlobalGuard, lockUsers } from '$lib/server/locks';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
 import { hashPassword } from '$lib/server/auth/password';
 import { generateTotpSecret } from '$lib/server/auth/totp';
@@ -186,30 +187,6 @@ export async function updateUser(
 		}
 	}
 
-	// BR-16: User tidak boleh dinonaktifkan selama masih memegang barang aktif
-	if (input.isActive === false && existing.isActive === true) {
-		const activeLoanItemsCount = await prisma.loanItem.count({
-			where: {
-				returnedAt: null,
-				asset: {
-					status: { notIn: ['LOST', 'RETIRED'] }
-				},
-				loan: {
-					borrowerId: userId,
-					status: { in: ['ACTIVE', 'PENDING_APPROVAL'] }
-				}
-			}
-		});
-
-		if (activeLoanItemsCount > 0) {
-			throw new AppError(
-				'USER_HOLDS_ASSETS',
-				'Pengguna tidak boleh dinonaktifkan selama masih memegang barang aktif.',
-				{ activeLoanItemsCount }
-			);
-		}
-	}
-
 	const nextRole = input.role ?? existing.role;
 	let totpSetup: { secret: string; uri: string } | null = null;
 	if (input.regenerateTotp || (nextRole === 'ADMIN' && !existing.mfaSecret)) {
@@ -219,8 +196,9 @@ export async function updateUser(
 	const passwordHash = input.password ? await hashPassword(input.password) : undefined;
 
 	const updated = await prisma.$transaction(async (tx) => {
-		// #3: Kunci advisory & pemeriksaan di dalam transaksi agar selalu tersisa minimal satu ADMIN aktif
-		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('user_last_admin_guard'))`;
+		// Kunci global guard (L1) diikuti kunci user terkait dalam urutan ASC baku (L2) (#12, #13)
+		await lockGlobalGuard(tx, 'user_last_admin_guard');
+		await lockUsers(tx, [adminActor.id, userId]);
 
 		const freshTarget = await tx.user.findUnique({ where: { id: userId } });
 		if (!freshTarget) {
@@ -236,9 +214,55 @@ export async function updateUser(
 			throw new AppError('FORBIDDEN', 'Akun Admin pelaku sudah tidak aktif atau tidak berwenang.');
 		}
 
-		const wasActiveAdmin = freshTarget.role === 'ADMIN' && freshTarget.isActive;
 		const effectiveRole = input.role ?? freshTarget.role;
 		const effectiveIsActive = input.isActive ?? freshTarget.isActive;
+
+		// BR-16: Periksa barang aktif di dalam transaksi setelah lockUsers agar bebas TOCTOU dengan createLoan / handover (#13)
+		if (effectiveIsActive === false && freshTarget.isActive === true) {
+			const activeLoanItemsCount = await tx.loanItem.count({
+				where: {
+					returnedAt: null,
+					asset: {
+						status: { notIn: ['LOST', 'RETIRED'] }
+					},
+					loan: {
+						borrowerId: userId,
+						status: { in: ['ACTIVE', 'PENDING_APPROVAL'] }
+					}
+				}
+			});
+
+			if (activeLoanItemsCount > 0) {
+				throw new AppError(
+					'USER_HOLDS_ASSETS',
+					'Pengguna tidak boleh dinonaktifkan selama masih memegang barang aktif.',
+					{ activeLoanItemsCount }
+				);
+			}
+		}
+
+		// Cegah shift OPEN menggantung saat petugas dinonaktifkan atau diturunkan menjadi BORROWER (#13)
+		if (
+			(effectiveIsActive === false && freshTarget.isActive === true) ||
+			(effectiveRole === 'BORROWER' && freshTarget.role !== 'BORROWER')
+		) {
+			const openShiftsCount = await tx.shift.count({
+				where: {
+					userId,
+					status: 'OPEN'
+				}
+			});
+			if (openShiftsCount > 0) {
+				throw new AppError(
+					'INVALID_STATUS_TRANSITION',
+					'Pengguna tidak boleh dinonaktifkan atau diturunkan menjadi peminjam selama masih memiliki shift terbuka.',
+					{ openShiftsCount },
+					409
+				);
+			}
+		}
+
+		const wasActiveAdmin = freshTarget.role === 'ADMIN' && freshTarget.isActive;
 		const willRemainActiveAdmin = effectiveRole === 'ADMIN' && effectiveIsActive;
 
 		if (wasActiveAdmin && !willRemainActiveAdmin) {
