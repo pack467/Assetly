@@ -5,6 +5,7 @@ import type { PolicyUser } from '../src/lib/server/policy';
 import { uploadEvidence } from '../src/lib/server/services/evidenceService';
 import { changeAssetSpecialStatus } from '../src/lib/server/services/assetService';
 import { createLoan, returnLoanItem } from '../src/lib/server/services/loanService';
+import * as handoverServiceModule from '../src/lib/server/services/handoverService';
 import { createHandover, confirmHandover } from '../src/lib/server/services/handoverService';
 import {
 	openShift,
@@ -457,6 +458,160 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 			} else {
 				expect(finalAsset2.status).toBe('AVAILABLE');
 			}
+		});
+	});
+
+	describe('4. Konkurensi lockLoan, Elijibilitas Penyerahan Awal, User Aktif, & Tanggal WIB pada handoverService (#3)', () => {
+		it('menjamin konfirmasi paralel (Promise.all) dua handover pada pinjaman yang sama hanya memenangkan satu BA-* tanpa menimpa documentNo pemenang', async () => {
+			const asset = await mintAsset('Laptop Race Dual Handover #3');
+			const evOut = await mintEvidence(borrowerA, 'CHECKOUT');
+			const loanRes = await createLoan(borrowerA, {
+				assetId: asset.id,
+				evidenceId: evOut.id,
+				purpose: 'Uji Race Dual Handover',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString()
+			});
+			const loanId = loanRes.loan.id;
+
+			const [h1, h2] = await Promise.all([
+				createHandover(borrowerA, {
+					loanId,
+					giverId: borrowerA.id,
+					receiverId: borrowerB.id,
+					autoConfirmGiver: true
+				}),
+				createHandover(borrowerA, {
+					loanId,
+					giverId: borrowerA.id,
+					receiverId: officerActor.id,
+					autoConfirmGiver: true
+				})
+			]);
+
+			const confirmRace = await Promise.allSettled([
+				confirmHandover(borrowerB, h1.handover.id, {}),
+				confirmHandover(officerActor, h2.handover.id, {})
+			]);
+
+			const winners = confirmRace.filter((r) => r.status === 'fulfilled');
+			const losers = confirmRace.filter(
+				(r): r is PromiseRejectedResult => r.status === 'rejected'
+			);
+
+			expect(winners).toHaveLength(1);
+			expect(losers).toHaveLength(1);
+			expect(losers[0].reason).toMatchObject({
+				code: 'INVALID_STATUS_TRANSITION',
+				status: 409
+			});
+
+			const [dbH1, dbH2, dbLoan] = await Promise.all([
+				prisma.handover.findUniqueOrThrow({ where: { id: h1.handover.id } }),
+				prisma.handover.findUniqueOrThrow({ where: { id: h2.handover.id } }),
+				prisma.loan.findUniqueOrThrow({ where: { id: loanId } })
+			]);
+
+			const baDocs = [dbH1, dbH2].filter((h) => h.documentNo?.startsWith('BA-'));
+			const supDocs = [dbH1, dbH2].filter((h) => h.documentNo?.startsWith('SUPERSEDED-'));
+			expect(baDocs).toHaveLength(1);
+			expect(supDocs).toHaveLength(1);
+			expect(dbLoan.borrowerId).toBe(baDocs[0].receiverId);
+
+			// Bersihkan pinjaman
+			const evRet = await mintEvidence(officerActor, 'RETURN');
+			await returnLoanItem(officerActor, loanRes.loan.items[0].id, {
+				returnCondition: 'NORMAL',
+				evidenceId: evRet.id
+			});
+		});
+
+		it('memakai zona waktu Asia/Jakarta pada nomor BA-*, menolak penyerahan awal petugas berulang, dan menolak transfer ke penerima yang sudah dinonaktifkan', async () => {
+			// A. Pukul 18:30 UTC = 01:30 WIB keesokan harinya -> tanggal BA wajib mengikuti WIB (20261210, bukan 20261209)
+			const genFn = (
+				handoverServiceModule as unknown as {
+					generateHandoverDocumentNo?: (now?: Date) => string;
+				}
+			).generateHandoverDocumentNo;
+			expect(typeof genFn).toBe('function');
+			const wibMidnightDoc = genFn!(new Date('2026-12-09T18:30:00.000Z'));
+			expect(wibMidnightDoc).toMatch(/^BA-20261210-[A-F0-9]{6}$/);
+
+			// B. Penyerahan awal petugas ke borrower hanya boleh selesai 1 kali per pinjaman
+			const asset = await mintAsset('Proyektor Edge Handover #3');
+			const evOut = await mintEvidence(borrowerA, 'CHECKOUT');
+			const loanRes = await createLoan(borrowerA, {
+				assetId: asset.id,
+				evidenceId: evOut.id,
+				purpose: 'Uji Edge Handover #3',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString()
+			});
+			const loanId = loanRes.loan.id;
+
+			const initialHo = await createHandover(officerActor, {
+				loanId,
+				giverId: officerActor.id,
+				receiverId: borrowerA.id,
+				autoConfirmGiver: true
+			});
+			await confirmHandover(borrowerA, initialHo.handover.id, {});
+
+			// Percobaan penyerahan awal kedua setelah BA-* terbit wajib ditolak 409
+			await expect(
+				createHandover(officerActor, {
+					loanId,
+					giverId: officerActor.id,
+					receiverId: borrowerA.id,
+					autoConfirmGiver: true
+				})
+			).rejects.toMatchObject({
+				code: 'INVALID_STATUS_TRANSITION',
+				status: 409
+			});
+
+			// C. Jika penerima dinonaktifkan sebelum konfirmasi kedua selesai, transfer pemegang wajib ditolak
+			const tempReceiver = await prisma.user.create({
+				data: {
+					name: 'Penerima Sementara Nonaktif',
+					email: `temp-rec-${randomUUID().slice(0, 8)}@itam.local`,
+					passwordHash: 'hash',
+					role: 'BORROWER',
+					isActive: true
+				}
+			});
+			const tempActor: PolicyUser = {
+				id: tempReceiver.id,
+				role: 'BORROWER',
+				isActive: true
+			};
+
+			const hoDeact = await createHandover(borrowerA, {
+				loanId,
+				giverId: borrowerA.id,
+				receiverId: tempReceiver.id,
+				autoConfirmGiver: false
+			});
+			// Penerima konfirmasi lebih dulu saat masih aktif
+			await confirmHandover(tempActor, hoDeact.handover.id, {});
+
+			// Admin menonaktifkan penerima sebelum pemberi menekan konfirmasi
+			await prisma.user.update({
+				where: { id: tempReceiver.id },
+				data: { isActive: false }
+			});
+
+			await expect(confirmHandover(borrowerA, hoDeact.handover.id, {})).rejects.toMatchObject({
+				code: 'INVALID_STATUS_TRANSITION',
+				status: 409
+			});
+
+			const unchangedLoan = await prisma.loan.findUniqueOrThrow({ where: { id: loanId } });
+			expect(unchangedLoan.borrowerId).toBe(borrowerA.id);
+
+			const evRet = await mintEvidence(borrowerA, 'RETURN');
+			await returnLoanItem(borrowerA, loanRes.loan.items[0].id, {
+				returnCondition: 'NORMAL',
+				evidenceId: evRet.id
+			});
 		});
 	});
 });

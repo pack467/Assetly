@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { runInTx, writeAuditLog, type DbTx } from '$lib/server/audit';
+import { lockLoan, lockUsers } from '$lib/server/locks';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
 import { createEvidenceSignedUrl } from '$lib/server/storage';
 import { AppError } from '$lib/shared/errors';
@@ -41,13 +42,26 @@ const HANDOVER_INCLUDE = {
 	}
 } satisfies Prisma.HandoverInclude;
 
-function generateHandoverDocumentNo(): string {
-	const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+const JAKARTA_DATE_PARTS = new Intl.DateTimeFormat('en-CA', {
+	timeZone: 'Asia/Jakarta',
+	year: 'numeric',
+	month: '2-digit',
+	day: '2-digit'
+});
+
+export function generateHandoverDocumentNo(now = new Date()): string {
+	const parts = JAKARTA_DATE_PARTS.formatToParts(now);
+	const year = parts.find((p) => p.type === 'year')?.value ?? String(now.getUTCFullYear());
+	const month =
+		parts.find((p) => p.type === 'month')?.value ??
+		String(now.getUTCMonth() + 1).padStart(2, '0');
+	const day =
+		parts.find((p) => p.type === 'day')?.value ?? String(now.getUTCDate()).padStart(2, '0');
 	const randPart = randomBytes(3).toString('hex').toUpperCase();
-	return `BA-${datePart}-${randPart}`;
+	return `BA-${year}${month}${day}-${randPart}`;
 }
 
-function generateSupersededMarker(handoverId: string): string {
+export function generateSupersededMarker(handoverId: string): string {
 	const randPart = randomBytes(2).toString('hex').toUpperCase();
 	return `${SUPERSEDED_PREFIX}${handoverId.slice(0, 8)}-${randPart}`;
 }
@@ -81,18 +95,44 @@ function formatHandoverRecord(h: Prisma.HandoverGetPayload<{ include: typeof HAN
 }
 
 /**
+ * Memeriksa apakah sudah pernah ada serah terima yang selesai dikonfirmasi kedua pihak (BA-*) pada suatu Loan.
+ */
+async function hasConfirmedHandoverForLoan(
+	tx: DbTx,
+	loanId: string,
+	excludeHandoverId?: string
+): Promise<boolean> {
+	const confirmed = await tx.handover.findFirst({
+		where: {
+			loanId,
+			...(excludeHandoverId ? { id: { not: excludeHandoverId } } : {}),
+			giverConfirmedAt: { not: null },
+			receiverConfirmedAt: { not: null },
+			NOT: {
+				documentNo: { startsWith: SUPERSEDED_PREFIX }
+			}
+		},
+		select: { id: true }
+	});
+	return confirmed !== null;
+}
+
+/**
  * Memeriksa apakah pasangan (giver, receiver) sah terhadap pemegang Loan saat ini:
  * - Pemberi adalah pemegang saat ini (giverId === currentHolderId), ATAU
- * - Kasus petugas/admin menyerahkan fisik barang ke peminjam yang memang sudah tercatat sebagai peminjam (receiverId === currentHolderId).
+ * - Kasus penyerahan fisik awal oleh petugas/admin ke peminjam awal (receiverId === currentHolderId),
+ *   HANYA bila belum pernah ada serah terima terkonfirmasi (BA-*) sebelumnya pada pinjaman tersebut.
  */
 function verifyGiverEligibility(params: {
 	giverId: string;
 	giverRole: string;
 	receiverId: string;
 	currentHolderId: string;
+	hasConfirmedHandover: boolean;
 }): { valid: boolean; isOfficerInitialDelivery: boolean } {
 	const isCurrentHolder = params.giverId === params.currentHolderId;
 	const isOfficerInitialDelivery =
+		!params.hasConfirmedHandover &&
 		(params.giverRole === 'OFFICER' || params.giverRole === 'ADMIN') &&
 		params.receiverId === params.currentHolderId;
 
@@ -112,28 +152,6 @@ export async function createHandover(
 		throw new AppError('UNAUTHENTICATED', 'Sesi login tidak valid.');
 	}
 
-	const db = outerTx ?? prisma;
-
-	const loan = await db.loan.findUnique({
-		where: { id: input.loanId },
-		include: {
-			items: { where: { returnedAt: null } }
-		}
-	});
-
-	if (!loan) {
-		throw new AppError('NOT_FOUND', 'Data peminjaman tidak ditemukan.');
-	}
-
-	if (loan.status !== 'ACTIVE' || loan.items.length === 0) {
-		throw new AppError(
-			'INVALID_STATUS_TRANSITION',
-			`Serah terima hanya dapat dibuat untuk peminjaman berstatus ACTIVE yang masih memiliki barang keluar (saat ini: ${loan.status}).`,
-			{ loanId: loan.id, loanStatus: loan.status },
-			409
-		);
-	}
-
 	const giverId = input.giverId ?? actor.id;
 	const receiverId = input.receiverId;
 
@@ -145,50 +163,76 @@ export async function createHandover(
 		);
 	}
 
-	assertCan(actor, 'handover:create', {
-		giverId,
-		receiverId,
-		borrowerId: loan.borrowerId
-	});
-
-	const [giverUser, receiverUser] = await Promise.all([
-		db.user.findUnique({ where: { id: giverId } }),
-		db.user.findUnique({ where: { id: receiverId } })
-	]);
-
-	if (!giverUser || !giverUser.isActive) {
-		throw new AppError('VALIDATION_ERROR', 'Pengguna pemberi tidak ditemukan atau tidak aktif.');
-	}
-	if (!receiverUser || !receiverUser.isActive) {
-		throw new AppError('VALIDATION_ERROR', 'Pengguna penerima tidak ditemukan atau tidak aktif.');
-	}
-
-	const eligibility = verifyGiverEligibility({
-		giverId,
-		giverRole: giverUser.role,
-		receiverId,
-		currentHolderId: loan.borrowerId
-	});
-
-	if (!eligibility.valid) {
-		throw new AppError(
-			'INVALID_STATUS_TRANSITION',
-			'Konflik serah terima: pihak pemberi bukan pemegang barang saat ini.',
-			{
-				giverId,
-				currentHolderId: loan.borrowerId
-			},
-			409
-		);
-	}
-
-	const now = new Date();
-	const giverConfirmedAt = (input.autoConfirmGiver ?? true) && actor.id === giverId ? now : null;
-
 	const created = await runInTx(outerTx, async (tx) => {
+		// Urutan lock baku: L2 (userIds ASC) -> L3 (loanId) -> L4 (evidenceId)
+		await lockUsers(tx, [giverId, receiverId]);
+		await lockLoan(tx, input.loanId);
+
+		const loan = await tx.loan.findUnique({
+			where: { id: input.loanId },
+			include: {
+				items: { where: { returnedAt: null } }
+			}
+		});
+
+		if (!loan) {
+			throw new AppError('NOT_FOUND', 'Data peminjaman tidak ditemukan.');
+		}
+
+		if (loan.status !== 'ACTIVE' || loan.items.length === 0) {
+			throw new AppError(
+				'INVALID_STATUS_TRANSITION',
+				`Serah terima hanya dapat dibuat untuk peminjaman berstatus ACTIVE yang masih memiliki barang keluar (saat ini: ${loan.status}).`,
+				{ loanId: loan.id, loanStatus: loan.status },
+				409
+			);
+		}
+
+		assertCan(actor, 'handover:create', {
+			giverId,
+			receiverId,
+			borrowerId: loan.borrowerId
+		});
+
+		const [giverUser, receiverUser, alreadyHasConfirmed] = await Promise.all([
+			tx.user.findUnique({ where: { id: giverId } }),
+			tx.user.findUnique({ where: { id: receiverId } }),
+			hasConfirmedHandoverForLoan(tx, loan.id)
+		]);
+
+		if (!giverUser || !giverUser.isActive) {
+			throw new AppError('VALIDATION_ERROR', 'Pengguna pemberi tidak ditemukan atau tidak aktif.');
+		}
+		if (!receiverUser || !receiverUser.isActive) {
+			throw new AppError('VALIDATION_ERROR', 'Pengguna penerima tidak ditemukan atau tidak aktif.');
+		}
+
+		const eligibility = verifyGiverEligibility({
+			giverId,
+			giverRole: giverUser.role,
+			receiverId,
+			currentHolderId: loan.borrowerId,
+			hasConfirmedHandover: alreadyHasConfirmed
+		});
+
+		if (!eligibility.valid) {
+			throw new AppError(
+				'INVALID_STATUS_TRANSITION',
+				'Konflik serah terima: pihak pemberi bukan pemegang barang saat ini atau penyerahan awal sudah pernah diselesaikan.',
+				{
+					giverId,
+					currentHolderId: loan.borrowerId
+				},
+				409
+			);
+		}
+
 		if (input.evidenceId) {
 			await validateHandoverEvidence(tx, actor, input.evidenceId);
 		}
+
+		const now = new Date();
+		const giverConfirmedAt = (input.autoConfirmGiver ?? true) && actor.id === giverId ? now : null;
 
 		const handover = await tx.handover.create({
 			data: {
@@ -239,15 +283,15 @@ export async function confirmHandover(
 
 	const db = outerTx ?? prisma;
 
+	// Baca kolom imutabel (loanId, giverId, receiverId) untuk menentukan urutan kunci L2 -> L3
 	const existing = await db.handover.findUnique({
 		where: { id: handoverId },
-		include: {
-			giver: { select: { id: true, role: true } },
-			loan: {
-				include: {
-					items: { where: { returnedAt: null } }
-				}
-			}
+		select: {
+			id: true,
+			loanId: true,
+			giverId: true,
+			receiverId: true,
+			loan: { select: { borrowerId: true } }
 		}
 	});
 
@@ -272,114 +316,19 @@ export async function confirmHandover(
 		);
 	}
 
-	// Tolak bila serah terima ini sudah dibatalkan/kedaluwarsa karena pemegang telah berpindah pada serah terima lain
-	if (existing.documentNo?.startsWith(SUPERSEDED_PREFIX)) {
-		throw new AppError(
-			'INVALID_STATUS_TRANSITION',
-			'Konflik serah terima: serah terima ini sudah kedaluwarsa karena barang telah diserahterimakan ke pihak lain.',
-			{
-				handoverId: existing.id,
-				currentHolderId: existing.loan.borrowerId
-			},
-			409
-		);
-	}
-
-	// 1. Loan wajib masih ACTIVE dan masih memiliki barang yang belum dikembalikan saat konfirmasi
-	if (existing.loan.status !== 'ACTIVE' || existing.loan.items.length === 0) {
-		throw new AppError(
-			'INVALID_STATUS_TRANSITION',
-			`Serah terima tidak dapat dikonfirmasi karena peminjaman sudah tidak aktif atau barang telah dikembalikan (status: ${existing.loan.status}).`,
-			{
-				loanId: existing.loanId,
-				loanStatus: existing.loan.status
-			},
-			409
-		);
-	}
-
-	const alreadyConfirmedOutsideTx =
-		((isGiver && existing.giverConfirmedAt !== null) ||
-			(isReceiver && existing.receiverConfirmedAt !== null)) &&
-		(!input.evidenceId || input.evidenceId === existing.evidenceId);
-
-	const preCheckEligibility = verifyGiverEligibility({
-		giverId: existing.giverId,
-		giverRole: existing.giver.role,
-		receiverId: existing.receiverId,
-		currentHolderId: existing.loan.borrowerId
-	});
-
-	if (!alreadyConfirmedOutsideTx && !preCheckEligibility.valid) {
-		// Batalkan serah terima menggantung yang tidak lagi valid untuk loan ini sebelum menolak konfirmasi sebagai konflik
-		if (!outerTx) {
-			await prisma.$transaction(async (tx) => {
-				const staleHandovers = await tx.handover.findMany({
-					where: {
-						loanId: existing.loanId,
-						documentNo: null,
-						OR: [{ giverConfirmedAt: null }, { receiverConfirmedAt: null }]
-					}
-				});
-				for (const stale of staleHandovers) {
-					if (stale.giverId !== existing.loan.borrowerId) {
-						const marker = generateSupersededMarker(stale.id);
-						await tx.handover.update({
-							where: { id: stale.id },
-							data: { documentNo: marker }
-						});
-						await writeAuditLog(tx, {
-							actorId: actor.id,
-							action: 'HANDOVER_SUPERSEDED',
-							entityType: 'Handover',
-							entityId: stale.id,
-							before: { documentNo: null },
-							after: {
-								documentNo: marker,
-								reason: 'GIVER_NOT_CURRENT_HOLDER',
-								currentHolderId: existing.loan.borrowerId
-							},
-							ip: ip ?? null
-						});
-					}
-				}
-			});
-		}
-
-		throw new AppError(
-			'INVALID_STATUS_TRANSITION',
-			'Konflik serah terima: pihak pemberi bukan lagi pemegang barang saat ini.',
-			{
-				handoverId: existing.id,
-				giverId: existing.giverId,
-				currentHolderId: existing.loan.borrowerId
-			},
-			409
-		);
-	}
+	let staleCleanupNeededForLoanId: string | null = null;
+	let staleCleanupConflictError: AppError | null = null;
 
 	const updated = await runInTx(outerTx, async (tx) => {
-		// Kunci eksklusif per handoverId agar konfirmasi paralel dari pemberi & penerima (atau klik ganda) dieksekusi berurutan (#5)
-		const lockKey = `handover:${handoverId}`;
-		await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+		// Urutan lock baku: L2 (userIds ASC) -> L3 (loanId) -> L4 (evidenceId)
+		await lockUsers(tx, [existing.giverId, existing.receiverId]);
+		await lockLoan(tx, existing.loanId);
 
-		// Baca ulang Handover dan Loan di dalam transaksi setelah kunci diperoleh untuk mencegah TOCTOU
+		// Baca ulang seluruh state di dalam transaksi setelah kunci diperoleh untuk mencegah TOCTOU & balapan antar-handover
 		const freshHandover = await tx.handover.findUniqueOrThrow({
 			where: { id: handoverId },
 			include: HANDOVER_INCLUDE
 		});
-
-		if (freshHandover.documentNo?.startsWith(SUPERSEDED_PREFIX)) {
-			throw new AppError(
-				'INVALID_STATUS_TRANSITION',
-				'Konflik serah terima: serah terima ini sudah kedaluwarsa karena barang telah diserahterimakan ke pihak lain.',
-				{
-					handoverId: freshHandover.id,
-					currentHolderId: freshHandover.loan.borrower.id
-				},
-				409
-			);
-		}
 
 		const freshLoan = await tx.loan.findUniqueOrThrow({
 			where: { id: freshHandover.loanId },
@@ -388,10 +337,28 @@ export async function confirmHandover(
 			}
 		});
 
+		assertCan(actor, 'handover:confirm', {
+			giverId: freshHandover.giverId,
+			receiverId: freshHandover.receiverId,
+			borrowerId: freshLoan.borrowerId
+		});
+
+		if (freshHandover.documentNo?.startsWith(SUPERSEDED_PREFIX)) {
+			throw new AppError(
+				'INVALID_STATUS_TRANSITION',
+				'Konflik serah terima: serah terima ini sudah kedaluwarsa karena barang telah diserahterimakan ke pihak lain.',
+				{
+					handoverId: freshHandover.id,
+					currentHolderId: freshLoan.borrowerId
+				},
+				409
+			);
+		}
+
 		if (freshLoan.status !== 'ACTIVE' || freshLoan.items.length === 0) {
 			throw new AppError(
 				'INVALID_STATUS_TRANSITION',
-				'Serah terima tidak dapat dikonfirmasi karena barang sudah dikembalikan.',
+				`Serah terima tidak dapat dikonfirmasi karena peminjaman sudah tidak aktif atau barang telah dikembalikan (status: ${freshLoan.status}).`,
 				{ loanId: freshHandover.loanId, loanStatus: freshLoan.status },
 				409
 			);
@@ -408,16 +375,43 @@ export async function confirmHandover(
 			return freshHandover;
 		}
 
-		// 2. Pastikan pemberi adalah pemegang saat ini, kecuali kasus petugas menyerahkan ke peminjam yang memang sudah tercatat sebagai peminjam
+		// Pastikan kedua pihak (pemberi & penerima) masih aktif di dalam transaksi (BR-16)
+		const [giverUser, receiverUser, alreadyHasConfirmed] = await Promise.all([
+			tx.user.findUnique({
+				where: { id: freshHandover.giverId },
+				select: { id: true, role: true, isActive: true }
+			}),
+			tx.user.findUnique({
+				where: { id: freshHandover.receiverId },
+				select: { id: true, role: true, isActive: true }
+			}),
+			hasConfirmedHandoverForLoan(tx, freshHandover.loanId, handoverId)
+		]);
+
+		if (!giverUser?.isActive || !receiverUser?.isActive) {
+			throw new AppError(
+				'INVALID_STATUS_TRANSITION',
+				'Serah terima tidak dapat dikonfirmasi karena akun pihak pemberi atau penerima sudah tidak aktif.',
+				{
+					handoverId: freshHandover.id,
+					giverActive: Boolean(giverUser?.isActive),
+					receiverActive: Boolean(receiverUser?.isActive)
+				},
+				409
+			);
+		}
+
+		// 2. Pastikan pemberi adalah pemegang saat ini, atau kasus penyerahan awal satu kali oleh petugas ke peminjam awal
 		const eligibility = verifyGiverEligibility({
 			giverId: freshHandover.giverId,
-			giverRole: freshHandover.giver.role,
+			giverRole: giverUser.role,
 			receiverId: freshHandover.receiverId,
-			currentHolderId: freshLoan.borrowerId
+			currentHolderId: freshLoan.borrowerId,
+			hasConfirmedHandover: alreadyHasConfirmed
 		});
 
 		if (!eligibility.valid) {
-			throw new AppError(
+			const conflictErr = new AppError(
 				'INVALID_STATUS_TRANSITION',
 				'Konflik serah terima: pihak pemberi bukan lagi pemegang barang saat ini.',
 				{
@@ -427,6 +421,12 @@ export async function confirmHandover(
 				},
 				409
 			);
+			if (!outerTx) {
+				staleCleanupNeededForLoanId = freshHandover.loanId;
+				staleCleanupConflictError = conflictErr;
+				return freshHandover;
+			}
+			throw conflictErr;
 		}
 
 		if (hasNewEvidence && input.evidenceId) {
@@ -452,7 +452,7 @@ export async function confirmHandover(
 		const bothConfirmed = Boolean(nextGiverConfirmedAt && nextReceiverConfirmedAt);
 		const nextDocumentNo =
 			bothConfirmed && !freshHandover.documentNo
-				? generateHandoverDocumentNo()
+				? generateHandoverDocumentNo(now)
 				: freshHandover.documentNo;
 
 		const handover = await tx.handover.update({
@@ -467,7 +467,7 @@ export async function confirmHandover(
 		});
 
 		// Pilihan (a): Setelah serah terima dikonfirmasi kedua pihak, pemegang barang berpindah ke penerima
-		// (Tidak berpindah bila kasus petugas menyerahkan ke peminjam yang memang sudah tercatat sebagai borrowerId)
+		// (Tidak berpindah bila kasus petugas menyerahkan fisik awal ke peminjam yang memang sudah tercatat sebagai borrowerId)
 		const previousBorrowerId = freshLoan.borrowerId;
 		const holderTransferred =
 			bothConfirmed &&
@@ -477,12 +477,25 @@ export async function confirmHandover(
 		const supersededHandoverIds: string[] = [];
 
 		if (holderTransferred) {
-			await tx.loan.update({
-				where: { id: freshHandover.loanId },
+			const claimedLoanTransfer = await tx.loan.updateMany({
+				where: {
+					id: freshHandover.loanId,
+					status: 'ACTIVE',
+					borrowerId: previousBorrowerId
+				},
 				data: {
 					borrowerId: freshHandover.receiverId
 				}
 			});
+
+			if (claimedLoanTransfer.count === 0) {
+				throw new AppError(
+					'INVALID_STATUS_TRANSITION',
+					'Konflik serah terima: status atau pemegang peminjaman telah berubah secara bersamaan.',
+					{ loanId: freshHandover.loanId },
+					409
+				);
+			}
 
 			await writeAuditLog(tx, {
 				actorId: actor.id,
@@ -497,38 +510,49 @@ export async function confirmHandover(
 				},
 				ip: ip ?? null
 			});
+		}
 
-			// 3. Batalkan/tandai kedaluwarsa serah terima lain yang masih menunggu untuk peminjaman yang sama
+		// 3. Bila serah terima ini selesai (bothConfirmed), batalkan serah terima lain yang masih menunggu dan tidak lagi sah
+		if (bothConfirmed) {
+			const effectiveHolderId = holderTransferred ? freshHandover.receiverId : previousBorrowerId;
 			const otherPendingHandovers = await tx.handover.findMany({
 				where: {
 					loanId: freshHandover.loanId,
 					id: { not: handoverId },
 					documentNo: null,
 					OR: [{ giverConfirmedAt: null }, { receiverConfirmedAt: null }]
+				},
+				include: {
+					giver: { select: { role: true } }
 				}
 			});
 
 			for (const stale of otherPendingHandovers) {
-				const marker = generateSupersededMarker(stale.id);
-				await tx.handover.update({
-					where: { id: stale.id },
-					data: { documentNo: marker }
-				});
-				supersededHandoverIds.push(stale.id);
-
-				await writeAuditLog(tx, {
-					actorId: actor.id,
-					action: 'HANDOVER_SUPERSEDED',
-					entityType: 'Handover',
-					entityId: stale.id,
-					before: { documentNo: null },
-					after: {
-						documentNo: marker,
-						supersededByHandoverId: handover.id,
-						newHolderId: freshHandover.receiverId
-					},
-					ip: ip ?? null
-				});
+				// Setelah bothConfirmed, loan sudah memiliki confirmed handover sehingga penyerahan awal petugas lain juga tidak lagi sah
+				const staleValid = stale.giverId === effectiveHolderId;
+				if (!staleValid) {
+					const marker = generateSupersededMarker(stale.id);
+					const claimedStale = await tx.handover.updateMany({
+						where: { id: stale.id, documentNo: null },
+						data: { documentNo: marker }
+					});
+					if (claimedStale.count > 0) {
+						supersededHandoverIds.push(stale.id);
+						await writeAuditLog(tx, {
+							actorId: actor.id,
+							action: 'HANDOVER_SUPERSEDED',
+							entityType: 'Handover',
+							entityId: stale.id,
+							before: { documentNo: null },
+							after: {
+								documentNo: marker,
+								supersededByHandoverId: handover.id,
+								newHolderId: effectiveHolderId
+							},
+							ip: ip ?? null
+						});
+					}
+				}
 			}
 		}
 
@@ -563,6 +587,61 @@ export async function confirmHandover(
 
 		return handover;
 	});
+
+	if (staleCleanupNeededForLoanId && staleCleanupConflictError) {
+		const targetLoanId = staleCleanupNeededForLoanId;
+		await prisma.$transaction(async (tx) => {
+			await lockLoan(tx, targetLoanId);
+			const currentLoan = await tx.loan.findUnique({
+				where: { id: targetLoanId },
+				select: { id: true, borrowerId: true }
+			});
+			if (!currentLoan) return;
+			const hasConfirmed = await hasConfirmedHandoverForLoan(tx, targetLoanId);
+			const staleHandovers = await tx.handover.findMany({
+				where: {
+					loanId: targetLoanId,
+					documentNo: null,
+					OR: [{ giverConfirmedAt: null }, { receiverConfirmedAt: null }]
+				},
+				include: {
+					giver: { select: { role: true } }
+				}
+			});
+			for (const stale of staleHandovers) {
+				const staleCheck = verifyGiverEligibility({
+					giverId: stale.giverId,
+					giverRole: stale.giver.role,
+					receiverId: stale.receiverId,
+					currentHolderId: currentLoan.borrowerId,
+					hasConfirmedHandover: hasConfirmed
+				});
+				if (!staleCheck.valid) {
+					const marker = generateSupersededMarker(stale.id);
+					const claimedStale = await tx.handover.updateMany({
+						where: { id: stale.id, documentNo: null },
+						data: { documentNo: marker }
+					});
+					if (claimedStale.count > 0) {
+						await writeAuditLog(tx, {
+							actorId: actor.id,
+							action: 'HANDOVER_SUPERSEDED',
+							entityType: 'Handover',
+							entityId: stale.id,
+							before: { documentNo: null },
+							after: {
+								documentNo: marker,
+								reason: 'GIVER_NOT_CURRENT_HOLDER',
+								currentHolderId: currentLoan.borrowerId
+							},
+							ip: ip ?? null
+						});
+					}
+				}
+			}
+		});
+		throw staleCleanupConflictError;
+	}
 
 	return {
 		handover: formatHandoverRecord(updated)
