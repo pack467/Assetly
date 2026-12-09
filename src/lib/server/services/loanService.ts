@@ -205,13 +205,17 @@ export async function createLoan(
 			}
 
 			const freshBorrower = freshUserMap.get(borrowerId);
-			if (!freshBorrower || !freshBorrower.isActive) {
+			if (!freshBorrower) {
+				throw new AppError('VALIDATION_ERROR', 'Akun peminjam tidak ditemukan.', {
+					field: 'borrowerId'
+				});
+			}
+			if (!freshBorrower.isActive) {
 				throw new AppError(
-					'VALIDATION_ERROR',
-					freshBorrower
-						? 'Akun peminjam sedang tidak aktif dan tidak dapat menerima pinjaman.'
-						: 'Akun peminjam tidak ditemukan.',
-					{ field: 'borrowerId' }
+					'INVALID_STATUS_TRANSITION',
+					'Akun peminjam sedang tidak aktif dan tidak dapat menerima pinjaman.',
+					{ field: 'borrowerId', borrowerId },
+					409
 				);
 			}
 

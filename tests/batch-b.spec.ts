@@ -951,7 +951,8 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 				status: 400
 			});
 
-			// 1b. createLoan atas nama user yang sudah nonaktif -> wajib 400 VALIDATION_ERROR
+			// 1b. createLoan atas nama user yang ada tetapi sudah nonaktif -> wajib 409 INVALID_STATUS_TRANSITION
+			// agar saat terjadi pada antrean offline petugas tercatat sebagai SyncStatus.CONFLICT (dapat ditindak Admin), bukan REJECTED diam-diam
 			const inactiveUser = await prisma.user.create({
 				data: {
 					name: 'Peminjam Nonaktif #13',
@@ -971,9 +972,29 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 					expectedReturnAt
 				})
 			).rejects.toMatchObject({
-				code: 'VALIDATION_ERROR',
-				status: 400
+				code: 'INVALID_STATUS_TRANSITION',
+				status: 409
 			});
+
+			const evInactiveSync = await mintEvidence(officerActor, 'CHECKOUT');
+			const syncInactiveBorrower = await processSyncBatch(officerActor, {
+				operations: [
+					{
+						clientOpId: `op-inactive-bor-${randomUUID()}`,
+						type: 'LOAN_CREATE',
+						clientCreatedAt: new Date().toISOString(),
+						payload: {
+							borrowerId: inactiveUser.id,
+							assetId: asset.id,
+							evidenceId: evInactiveSync.id,
+							purpose: 'Pinjam Offline ke Borrower yang Baru Dinonaktifkan',
+							expectedReturnAt
+						}
+					}
+				]
+			});
+			expect(syncInactiveBorrower.results[0].status).toBe('CONFLICT');
+			expect(syncInactiveBorrower.results[0].code).toBe('INVALID_STATUS_TRANSITION');
 
 			// 2. approveLoan saat peminjam dinonaktifkan setelah mengajukan PENDING_APPROVAL -> wajib 409 INVALID_STATUS_TRANSITION
 			const approvalCat = await prisma.category.create({
