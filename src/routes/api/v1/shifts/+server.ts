@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { mapShiftListResponseDto } from '$lib/server/dto';
 import { listShifts } from '$lib/server/services/shiftService';
 import { listShiftsQuerySchema } from '$lib/shared/schemas/handoverShift';
 import { toErrorResponse } from '$lib/shared/errors';
@@ -15,7 +16,7 @@ export const GET: RequestHandler = async (event) => {
 		});
 
 		const result = await listShifts(event.locals.user, parsed);
-		return json(result);
+		return json(mapShiftListResponseDto(event.locals.user, result));
 	} catch (err) {
 		return toErrorResponse(err);
 	}

@@ -24,6 +24,12 @@ import {
 	POST as postHandoverHandler
 } from '../src/routes/api/v1/handovers/+server';
 import { POST as confirmHandoverHandler } from '../src/routes/api/v1/handovers/[id]/confirm/+server';
+import { GET as getDashboardSummaryHandler } from '../src/routes/api/v1/dashboard/summary/+server';
+import { GET as getShiftsListHandler } from '../src/routes/api/v1/shifts/+server';
+import { GET as getCurrentShiftHandler } from '../src/routes/api/v1/shifts/current/+server';
+import { POST as openShiftHandler } from '../src/routes/api/v1/shifts/open/+server';
+import { POST as closeShiftHandler } from '../src/routes/api/v1/shifts/[id]/close/+server';
+import { GET as getSyncListHandler, POST as postSyncBatchHandler } from '../src/routes/api/v1/sync/+server';
 import { hashPassword } from '../src/lib/server/auth/password';
 import { generateTotpSecret } from '../src/lib/server/auth/totp';
 import {
@@ -1116,6 +1122,385 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 			expect(retBody.loan.items[0].asset).not.toHaveProperty('qrToken');
 			expectEvidenceRedactedForNonAdmin(retBody.loan.items[0].checkoutEvidence);
 			expectEvidenceRedactedForNonAdmin(retBody.loan.items[0].returnEvidence);
+		});
+
+		it('menegakkan deny-by-default rekursif (0 key terlarang) untuk BORROWER & OFFICER di seluruh endpoint Asset, Loan, LoanItem, Evidence, Handover, Shift, dan /sync', async () => {
+			const FORBIDDEN_KEYS_FOR_NON_ADMIN = new Set<string>([
+				'qrToken',
+				'qrSvg',
+				'riskLevel',
+				'riskReasons',
+				'clockSkewSec',
+				'rawClockSkewSec',
+				'offlineDelaySec',
+				'latitude',
+				'longitude',
+				'accuracyM',
+				'distanceToLocationM',
+				'isMockLocation',
+				'imageKey'
+			]);
+
+			function collectForbiddenKeyPaths(
+				node: unknown,
+				currentPath = '$'
+			): string[] {
+				if (node === null || typeof node !== 'object') return [];
+				if (Array.isArray(node)) {
+					return node.flatMap((child, idx) =>
+						collectForbiddenKeyPaths(child, `${currentPath}[${idx}]`)
+					);
+				}
+				const hits: string[] = [];
+				for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+					const childPath = `${currentPath}.${k}`;
+					if (FORBIDDEN_KEYS_FOR_NON_ADMIN.has(k)) {
+						hits.push(childPath);
+					}
+					hits.push(...collectForbiddenKeyPaths(v, childPath));
+				}
+				return hits;
+			}
+
+			function assertNoForbiddenKeysRecursive(endpointLabel: string, payload: unknown) {
+				const found = collectForbiddenKeyPaths(payload);
+				expect(
+					found,
+					`Kebocoran key terlarang pada ${endpointLabel}: ${found.join(', ')}`
+				).toEqual([]);
+			}
+
+			const suffix = randomUUID().slice(0, 8);
+			const [uOfficer, uBorrower] = await Promise.all([
+				prisma.user.create({
+					data: {
+						name: `Officer Deny ${suffix}`,
+						email: `deny-off-${suffix}@itam.local`,
+						passwordHash,
+						role: 'OFFICER',
+						isActive: true
+					}
+				}),
+				prisma.user.create({
+					data: {
+						name: `Borrower Deny ${suffix}`,
+						email: `deny-bor-${suffix}@itam.local`,
+						passwordHash,
+						role: 'BORROWER',
+						isActive: true
+					}
+				})
+			]);
+
+			const officerActor: PolicyUser = { id: uOfficer.id, role: 'OFFICER', isActive: true };
+			const borrowerActor: PolicyUser = { id: uBorrower.id, role: 'BORROWER', isActive: true };
+
+			const [cat, loc] = await Promise.all([
+				prisma.category.create({
+					data: { name: `Kat Deny ${suffix}`, requiresApproval: false }
+				}),
+				prisma.location.create({
+					data: {
+						name: `Ruang Deny ${suffix}`,
+						latitude: -6.2015,
+						longitude: 106.8182,
+						radiusM: 80,
+						isActive: true
+					}
+				})
+			]);
+
+			const qr1 = `qr-deny-1-${randomUUID()}`;
+			const qr2 = `qr-deny-2-${randomUUID()}`;
+			const [asset1, asset2] = await Promise.all([
+				prisma.asset.create({
+					data: {
+						code: `AST-D1-${suffix.toUpperCase()}`,
+						qrToken: qr1,
+						name: 'Asset Deny 1',
+						categoryId: cat.id,
+						homeLocationId: loc.id,
+						status: 'AVAILABLE'
+					}
+				}),
+				prisma.asset.create({
+					data: {
+						code: `AST-D2-${suffix.toUpperCase()}`,
+						qrToken: qr2,
+						name: 'Asset Deny 2',
+						categoryId: cat.id,
+						homeLocationId: loc.id,
+						status: 'AVAILABLE'
+					}
+				})
+			]);
+
+			async function uploadWithLocation(actor: PolicyUser, purpose: 'CHECKOUT' | 'RETURN' | 'HANDOVER') {
+				const res = await postEvidenceHandler({
+					request: new Request('http://localhost/api/v1/evidence', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({
+							purpose,
+							captureSource: 'CAMERA',
+							takenAtDevice: new Date().toISOString(),
+							gpsAvailable: true,
+							latitude: -6.2015,
+							longitude: 106.8182,
+							accuracyM: 12,
+							isMockLocation: false,
+							locationId: loc.id,
+							mimeType: 'image/jpeg',
+							imageBase64: VALID_JPEG.toString('base64')
+						})
+					}),
+					locals: { requestId: `req-ev-${purpose}`, user: actor, sessionId: null },
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+				expect(res.status).toBe(201);
+				const body = await res.json();
+				assertNoForbiddenKeysRecursive(`POST /api/v1/evidence (${actor.role})`, body);
+				return body.evidence.id as string;
+			}
+
+			// Endpoint khusus ADMIN wajib menolak BORROWER & OFFICER dengan 403
+			for (const nonAdmin of [borrowerActor, officerActor]) {
+				const dashRes = await getDashboardSummaryHandler({
+					locals: { requestId: 'req-dash', user: nonAdmin, sessionId: 'sid' }
+				} as never);
+				expect(dashRes.status).toBe(403);
+
+				const shiftsAdminRes = await getShiftsListHandler({
+					url: new URL('http://localhost/api/v1/shifts'),
+					locals: { requestId: 'req-shifts-adm', user: nonAdmin, sessionId: 'sid' }
+				} as never);
+				expect(shiftsAdminRes.status).toBe(403);
+			}
+
+			// 1. Endpoint Asset (list, detail, by-code, by-qr) untuk BORROWER & OFFICER
+			for (const nonAdmin of [borrowerActor, officerActor]) {
+				const r1 = await getAssetsHandler({
+					url: new URL(`http://localhost/api/v1/assets?search=${encodeURIComponent(asset1.code)}`),
+					locals: { requestId: 'req-a1', user: nonAdmin, sessionId: 'sid' }
+				} as never);
+				expect(r1.status).toBe(200);
+				assertNoForbiddenKeysRecursive(`GET /api/v1/assets (${nonAdmin.role})`, await r1.json());
+
+				const r2 = await getAssetByIdHandler({
+					params: { id: asset1.id },
+					locals: { requestId: 'req-a2', user: nonAdmin, sessionId: 'sid' }
+				} as never);
+				expect(r2.status).toBe(200);
+				assertNoForbiddenKeysRecursive(`GET /api/v1/assets/:id (${nonAdmin.role})`, await r2.json());
+
+				const r3 = await getAssetByCodeHandler({
+					params: { code: asset1.code },
+					locals: { requestId: 'req-a3', user: nonAdmin, sessionId: 'sid' }
+				} as never);
+				expect(r3.status).toBe(200);
+				assertNoForbiddenKeysRecursive(`GET /api/v1/assets/by-code/:code (${nonAdmin.role})`, await r3.json());
+
+				const r4 = await getAssetByQrHandler({
+					params: { qrToken: qr1 },
+					locals: { requestId: 'req-a4', user: nonAdmin, sessionId: 'sid' }
+				} as never);
+				expect(r4.status).toBe(200);
+				assertNoForbiddenKeysRecursive(`GET /api/v1/assets/by-qr/:qrToken (${nonAdmin.role})`, await r4.json());
+			}
+
+			// 2. Evidence GET, Loans POST/GET/detail, Handovers POST/confirm/GET, Return POST
+			const checkoutEvId = await uploadWithLocation(officerActor, 'CHECKOUT');
+			for (const nonAdmin of [officerActor]) {
+				const evGetRes = await getEvidenceByIdHandler({
+					params: { id: checkoutEvId },
+					locals: { requestId: 'req-ev-get', user: nonAdmin, sessionId: 'sid' }
+				} as never);
+				expect(evGetRes.status).toBe(200);
+				assertNoForbiddenKeysRecursive(`GET /api/v1/evidence/:id (${nonAdmin.role})`, await evGetRes.json());
+			}
+
+			const loanPostRes = await postLoanHandler({
+				request: new Request('http://localhost/api/v1/loans', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						borrowerId: uBorrower.id,
+						purpose: 'Uji Deny-By-Default Rekursif',
+						expectedReturnAt: new Date(Date.now() + 86400_000).toISOString(),
+						items: [{ assetId: asset1.id, checkoutEvidenceId: checkoutEvId }]
+					})
+				}),
+				locals: { requestId: 'req-loan-p', user: officerActor, sessionId: 'sid' },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(loanPostRes.status).toBe(201);
+			const loanCreated = await loanPostRes.json();
+			assertNoForbiddenKeysRecursive('POST /api/v1/loans (OFFICER)', loanCreated);
+
+			for (const nonAdmin of [borrowerActor, officerActor]) {
+				const lList = await getLoansHandler({
+					url: new URL('http://localhost/api/v1/loans'),
+					locals: { requestId: 'req-l-list', user: nonAdmin, sessionId: 'sid' }
+				} as never);
+				expect(lList.status).toBe(200);
+				assertNoForbiddenKeysRecursive(`GET /api/v1/loans (${nonAdmin.role})`, await lList.json());
+
+				const lDet = await getLoanByIdHandler({
+					params: { id: loanCreated.loan.id },
+					locals: { requestId: 'req-l-det', user: nonAdmin, sessionId: 'sid' }
+				} as never);
+				expect(lDet.status).toBe(200);
+				assertNoForbiddenKeysRecursive(`GET /api/v1/loans/:id (${nonAdmin.role})`, await lDet.json());
+			}
+
+			const hoEvId = await uploadWithLocation(officerActor, 'HANDOVER');
+			const hoPostRes = await postHandoverHandler({
+				request: new Request('http://localhost/api/v1/handovers', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						loanId: loanCreated.loan.id,
+						giverId: uOfficer.id,
+						receiverId: uBorrower.id,
+						evidenceId: hoEvId,
+						autoConfirmGiver: true
+					})
+				}),
+				locals: { requestId: 'req-ho-p', user: officerActor, sessionId: 'sid' },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(hoPostRes.status).toBe(201);
+			const hoCreated = await hoPostRes.json();
+			assertNoForbiddenKeysRecursive('POST /api/v1/handovers (OFFICER)', hoCreated);
+
+			const hoConfRes = await confirmHandoverHandler({
+				params: { id: hoCreated.handover.id },
+				request: new Request(`http://localhost/api/v1/handovers/${hoCreated.handover.id}/confirm`, {
+					method: 'POST'
+				}),
+				locals: { requestId: 'req-ho-c', user: borrowerActor, sessionId: 'sid' },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(hoConfRes.status).toBe(200);
+			assertNoForbiddenKeysRecursive('POST /api/v1/handovers/:id/confirm (BORROWER)', await hoConfRes.json());
+
+			for (const nonAdmin of [borrowerActor, officerActor]) {
+				const hoList = await getHandoversHandler({
+					url: new URL(`http://localhost/api/v1/handovers?loanId=${loanCreated.loan.id}`),
+					locals: { requestId: 'req-ho-l', user: nonAdmin, sessionId: 'sid' }
+				} as never);
+				expect(hoList.status).toBe(200);
+				assertNoForbiddenKeysRecursive(`GET /api/v1/handovers (${nonAdmin.role})`, await hoList.json());
+			}
+
+			// 3. Shift endpoints (open, current, close) untuk OFFICER
+			const shOpenRes = await openShiftHandler({
+				request: new Request('http://localhost/api/v1/shifts/open', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ note: 'Shift Uji Deny DTO' })
+				}),
+				locals: { requestId: 'req-sh-open', user: officerActor, sessionId: 'sid' },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(shOpenRes.status).toBe(201);
+			const shOpened = await shOpenRes.json();
+			assertNoForbiddenKeysRecursive('POST /api/v1/shifts/open (OFFICER)', shOpened);
+
+			const shCurRes = await getCurrentShiftHandler({
+				locals: { requestId: 'req-sh-cur', user: officerActor, sessionId: 'sid' }
+			} as never);
+			expect(shCurRes.status).toBe(200);
+			const shCurrentBody = await shCurRes.json();
+			assertNoForbiddenKeysRecursive('GET /api/v1/shifts/current (OFFICER)', shCurrentBody);
+
+			// Kembalikan asset1 sebelum tutup shift
+			const retEvId = await uploadWithLocation(borrowerActor, 'RETURN');
+			const retRes = await returnLoanItemHandler({
+				params: { id: loanCreated.loan.items[0].id },
+				request: new Request(`http://localhost/api/v1/loan-items/${loanCreated.loan.items[0].id}/return`, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ returnCondition: 'NORMAL', evidenceId: retEvId })
+				}),
+				locals: { requestId: 'req-ret-deny', user: borrowerActor, sessionId: 'sid' },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(retRes.status).toBe(200);
+			assertNoForbiddenKeysRecursive('POST /api/v1/loan-items/:id/return (BORROWER)', await retRes.json());
+
+			const closeReasons = (shCurrentBody.outstandingItems ?? []).map(
+				(oi: { loanItemId: string; defaultResponsibleUserId: string }) => ({
+					loanItemId: oi.loanItemId,
+					reason: 'Masih dipakai operasional saat uji DTO',
+					responsibleUserId: oi.defaultResponsibleUserId
+				})
+			);
+			const shCloseRes = await closeShiftHandler({
+				params: { id: shOpened.shift.id },
+				request: new Request(`http://localhost/api/v1/shifts/${shOpened.shift.id}/close`, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ items: closeReasons })
+				}),
+				locals: { requestId: 'req-sh-close', user: officerActor, sessionId: 'sid' },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(shCloseRes.status).toBe(200);
+			assertNoForbiddenKeysRecursive('POST /api/v1/shifts/:id/close (OFFICER)', await shCloseRes.json());
+
+			// 4. POST /api/v1/sync & GET /api/v1/sync (termasuk bila klien nakal menyisipkan key ekstra di payload)
+			const syncEvId = await uploadWithLocation(borrowerActor, 'CHECKOUT');
+			const syncOpId = randomUUID();
+			const syncPostRes = await postSyncBatchHandler({
+				request: new Request('http://localhost/api/v1/sync', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						operations: [
+							{
+								clientOpId: syncOpId,
+								type: 'LOAN_CREATE',
+								clientCreatedAt: new Date().toISOString(),
+								payload: {
+									assetId: asset2.id,
+									purpose: 'Pinjam Sync Uji Deny DTO',
+									expectedReturnAt: new Date(Date.now() + 86400_000).toISOString(),
+									evidenceId: syncEvId,
+									latitude: -6.2015,
+									longitude: 106.8182
+								}
+							}
+						]
+					})
+				}),
+				locals: { requestId: 'req-sync-p', user: borrowerActor, sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(syncPostRes.status).toBe(200);
+			const syncPostBody = await syncPostRes.json();
+			assertNoForbiddenKeysRecursive('POST /api/v1/sync (BORROWER)', syncPostBody);
+
+			const syncGetRes = await getSyncListHandler({
+				url: new URL('http://localhost/api/v1/sync'),
+				locals: { requestId: 'req-sync-g', user: borrowerActor, sessionId: 'sid' }
+			} as never);
+			expect(syncGetRes.status).toBe(200);
+			assertNoForbiddenKeysRecursive('GET /api/v1/sync (BORROWER)', await syncGetRes.json());
+
+			// Cleanup asset2 active loan agar tidak menjadi outstanding item pada tes shift lain
+			await prisma.loanItem.updateMany({
+				where: { assetId: asset2.id, returnedAt: null },
+				data: { returnedAt: new Date(), returnCondition: 'NORMAL' }
+			});
+			await prisma.loan.updateMany({
+				where: { clientOpId: syncOpId },
+				data: { status: 'COMPLETED', completedAt: new Date() }
+			});
+			await prisma.asset.update({
+				where: { id: asset2.id },
+				data: { status: 'AVAILABLE' }
+			});
 		});
 	});
 });

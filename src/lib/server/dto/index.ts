@@ -15,8 +15,48 @@ const NON_ADMIN_REDACTED_EVIDENCE_FIELDS = [
 	'imageKey'
 ] as const;
 
+const NON_ADMIN_FORBIDDEN_KEYS_DEEP = new Set<string>([
+	'qrToken',
+	'qrSvg',
+	...NON_ADMIN_REDACTED_EVIDENCE_FIELDS
+]);
+
 function isAdmin(actor: PolicyUser | null | undefined): boolean {
 	return actor?.role === 'ADMIN';
+}
+
+function mapNestedLocationSummaryDto(
+	actor: PolicyUser | null | undefined,
+	location: unknown
+): unknown {
+	if (!location || typeof location !== 'object' || isAdmin(actor)) {
+		return location;
+	}
+	const loc = location as Record<string, unknown>;
+	return {
+		id: loc.id,
+		name: loc.name
+	};
+}
+
+function stripForbiddenKeysDeep<T>(actor: PolicyUser | null | undefined, value: T): T {
+	if (isAdmin(actor) || value === null || typeof value !== 'object') {
+		return value;
+	}
+	if (value instanceof Date) {
+		return value;
+	}
+	if (Array.isArray(value)) {
+		return value.map((item) => stripForbiddenKeysDeep(actor, item)) as unknown as T;
+	}
+	const out: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+		if (NON_ADMIN_FORBIDDEN_KEYS_DEEP.has(k)) {
+			continue;
+		}
+		out[k] = stripForbiddenKeysDeep(actor, v);
+	}
+	return out as T;
 }
 
 /**
@@ -39,6 +79,9 @@ export function mapEvidenceDto<T extends Record<string, unknown> | null | undefi
 	const clone: Record<string, unknown> = { ...evidence };
 	for (const key of NON_ADMIN_REDACTED_EVIDENCE_FIELDS) {
 		delete clone[key];
+	}
+	if ('location' in clone) {
+		clone.location = mapNestedLocationSummaryDto(actor, clone.location);
 	}
 
 	if (
@@ -95,6 +138,9 @@ export function mapAssetRecordDto<T extends Record<string, unknown> | null | und
 	delete clone.qrToken;
 	delete clone.qrSvg;
 	delete clone.loanItems;
+	if ('homeLocation' in clone) {
+		clone.homeLocation = mapNestedLocationSummaryDto(actor, clone.homeLocation);
+	}
 
 	return clone as T;
 }
@@ -190,12 +236,14 @@ export function mapLoanSingleResponseDto<
 
 export function mapReturnLoanItemResponseDto<
 	T extends {
+		loanItem?: Record<string, unknown>;
 		asset: Record<string, unknown>;
 		loan: Record<string, unknown>;
 	}
 >(actor: PolicyUser | null | undefined, payload: T): T {
 	return {
 		...payload,
+		...(payload.loanItem ? { loanItem: stripForbiddenKeysDeep(actor, payload.loanItem) } : {}),
 		asset: mapAssetRecordDto(actor, payload.asset),
 		loan: mapLoanRecordDto(actor, payload.loan)
 	};
@@ -236,4 +284,24 @@ export function mapHandoverSingleResponseDto<
 		...payload,
 		handover: mapHandoverRecordDto(actor, payload.handover)
 	};
+}
+
+export function mapShiftListResponseDto<T>(actor: PolicyUser | null | undefined, payload: T): T {
+	return stripForbiddenKeysDeep(actor, payload);
+}
+
+export function mapShiftSingleResponseDto<T>(actor: PolicyUser | null | undefined, payload: T): T {
+	return stripForbiddenKeysDeep(actor, payload);
+}
+
+export function mapShiftStateResponseDto<T>(actor: PolicyUser | null | undefined, payload: T): T {
+	return stripForbiddenKeysDeep(actor, payload);
+}
+
+export function mapSyncListResponseDto<T>(actor: PolicyUser | null | undefined, payload: T): T {
+	return stripForbiddenKeysDeep(actor, payload);
+}
+
+export function mapSyncBatchResponseDto<T>(actor: PolicyUser | null | undefined, payload: T): T {
+	return stripForbiddenKeysDeep(actor, payload);
 }
