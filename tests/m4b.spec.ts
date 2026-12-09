@@ -110,7 +110,12 @@ describe('M4 Tahap 4B: Antrean Operasi Offline (/m/*), Unggah Foto Latar Belakan
 			if (!isNetworkOnline) {
 				throw new TypeError('Failed to fetch (Offline simulation)');
 			}
-			const parsedBody = init?.body ? JSON.parse(String(init.body)) : null;
+			const parsedBody =
+				init?.body instanceof FormData
+					? Object.fromEntries(init.body.entries())
+					: init?.body
+						? JSON.parse(String(init.body))
+						: null;
 			calls.push({ url, body: parsedBody });
 
 			if (url.endsWith('/api/v1/evidence')) {
@@ -435,9 +440,20 @@ describe('M4 Tahap 4B: Antrean Operasi Offline (/m/*), Unggah Foto Latar Belakan
 		const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
 		const mockFetch: typeof fetch = async (input, init) => {
 			const url = String(input);
-			const parsedBody = init?.body
-				? (JSON.parse(String(init.body)) as Record<string, unknown>)
-				: {};
+			let parsedBody: Record<string, unknown> = {};
+			if (init?.body instanceof FormData) {
+				parsedBody = {
+					purpose: init.body.get('purpose'),
+					captureSource: init.body.get('captureSource'),
+					gpsAvailable: init.body.get('gpsAvailable') === 'true',
+					latitude: init.body.get('latitude') !== null ? Number(init.body.get('latitude')) : null,
+					longitude:
+						init.body.get('longitude') !== null ? Number(init.body.get('longitude')) : null,
+					file: init.body.get('file')
+				};
+			} else if (init?.body) {
+				parsedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+			}
 			calls.push({ url, body: parsedBody });
 
 			if (url.endsWith('/api/v1/evidence')) {

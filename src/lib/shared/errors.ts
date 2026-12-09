@@ -1,4 +1,5 @@
-import { json } from '@sveltejs/kit';
+import { isHttpError, json } from '@sveltejs/kit';
+import { Prisma } from '@prisma/client';
 import { ZodError } from 'zod';
 import { logger } from '$lib/server/logger';
 
@@ -56,6 +57,65 @@ export class AppError extends Error {
 	}
 }
 
+function mapHttpStatusToErrorCode(status: number): ErrorCode {
+	if (status === 401) return 'UNAUTHENTICATED';
+	if (status === 403) return 'FORBIDDEN';
+	if (status === 404) return 'NOT_FOUND';
+	if (status === 409) return 'DUPLICATE_OPERATION';
+	if (status === 426) return 'APP_UPDATE_REQUIRED';
+	if (status === 429) return 'RATE_LIMITED';
+	if (status >= 400 && status < 500) return 'VALIDATION_ERROR';
+	return 'INTERNAL_ERROR';
+}
+
+function defaultClientHttpErrorMessage(status: number): string {
+	if (status === 413) return 'Ukuran permintaan atau berkas melebihi batas maksimum yang diizinkan.';
+	if (status === 401) return 'Sesi login tidak valid.';
+	if (status === 403) return 'Akses ditolak.';
+	if (status === 404) return 'Sumber daya tidak ditemukan.';
+	if (status === 429) return 'Terlalu banyak permintaan. Silakan coba lagi beberapa saat lagi.';
+	return 'Permintaan tidak valid.';
+}
+
+function extractFrameworkHttpStatus(err: unknown): number | null {
+	if (isHttpError(err)) {
+		return err.status;
+	}
+
+	const candidates: unknown[] = [
+		err,
+		typeof err === 'object' && err !== null ? (err as { cause?: unknown }).cause : undefined
+	];
+
+	for (const candidate of candidates) {
+		if (
+			candidate instanceof Error &&
+			!(candidate instanceof AppError) &&
+			typeof (candidate as { status?: unknown }).status === 'number' &&
+			typeof (candidate as { text?: unknown }).text === 'string'
+		) {
+			const st = (candidate as unknown as { status: number }).status;
+			if (Number.isInteger(st) && st >= 400 && st <= 599) {
+				return st;
+			}
+		}
+	}
+
+	return null;
+}
+
+function isPrismaUniqueConstraintError(err: unknown): boolean {
+	if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+		return true;
+	}
+	return (
+		typeof err === 'object' &&
+		err !== null &&
+		(err as { name?: unknown }).name === 'PrismaClientKnownRequestError' &&
+		(err as { code?: unknown }).code === 'P2002'
+	);
+}
+
 export function toErrorResponse(err: unknown): Response {
 	if (err instanceof AppError) {
 		return json(
@@ -85,6 +145,43 @@ export function toErrorResponse(err: unknown): Response {
 				}
 			},
 			{ status: 400 }
+		);
+	}
+
+	if (err instanceof SyntaxError) {
+		return json(
+			{
+				error: {
+					code: 'VALIDATION_ERROR' satisfies ErrorCode,
+					message: 'Format JSON tidak valid.'
+				}
+			},
+			{ status: 400 }
+		);
+	}
+
+	if (isPrismaUniqueConstraintError(err)) {
+		return json(
+			{
+				error: {
+					code: 'DUPLICATE_OPERATION' satisfies ErrorCode,
+					message: 'Data sudah terdaftar atau sedang diproses.'
+				}
+			},
+			{ status: 409 }
+		);
+	}
+
+	const frameworkStatus = extractFrameworkHttpStatus(err);
+	if (frameworkStatus !== null && frameworkStatus >= 400 && frameworkStatus < 500) {
+		return json(
+			{
+				error: {
+					code: mapHttpStatusToErrorCode(frameworkStatus),
+					message: defaultClientHttpErrorMessage(frameworkStatus)
+				}
+			},
+			{ status: frameworkStatus }
 		);
 	}
 

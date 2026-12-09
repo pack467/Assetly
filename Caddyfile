@@ -1,4 +1,7 @@
 {$CADDY_SITE_ADDRESS::80} {
+	request_body {
+		max_size 8MB
+	}
 	encode gzip
 	reverse_proxy app:3000
 }

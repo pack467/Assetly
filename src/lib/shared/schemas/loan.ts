@@ -8,6 +8,8 @@ export const evidencePurposeSchema = z.enum([
 	'MAINTENANCE'
 ]);
 
+export const MAX_EVIDENCE_BASE64_CHARS = 7_100_000;
+
 export const uploadEvidenceMetaSchema = z.object({
 	purpose: evidencePurposeSchema,
 	captureSource: z.string().trim().toUpperCase().default('CAMERA'),
@@ -25,7 +27,10 @@ export const uploadEvidenceMetaSchema = z.object({
 	isMockLocation: z.boolean().default(false),
 	locationId: z.string().uuid('Lokasi tidak valid.').nullable().optional(),
 	locationNote: z.string().trim().max(500).nullable().optional(),
-	imageBase64: z.string().optional(),
+	imageBase64: z
+		.string()
+		.max(MAX_EVIDENCE_BASE64_CHARS, 'Ukuran data foto bukti melebihi batas maksimum 5 MB.')
+		.optional(),
 	mimeType: z.string().optional()
 });
 

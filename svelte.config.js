@@ -8,6 +8,10 @@ const isMobile = process.env.BUILD_TARGET === 'mobile';
 const config = {
 	preprocess: vitePreprocess(),
 	kit: {
+		// Nonaktifkan pemeriksaan form CSRF bawaan SvelteKit (pengganti checkOrigin: false yang sudah deprecated di SvelteKit 2.19+); seluruh proteksi CSRF & validasi Origin ketat dipusatkan di src/hooks.server.ts
+		csrf: {
+			trustedOrigins: ['*']
+		},
 		adapter: isMobile
 			? adapterStatic({
 					pages: 'build-mobile',

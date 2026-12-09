@@ -14,6 +14,7 @@ ENV NODE_ENV=production
 ENV PORT=3000
 ENV PROTOCOL_HEADER=x-forwarded-proto
 ENV HOST_HEADER=x-forwarded-host
+ENV BODY_SIZE_LIMIT=8M
 COPY --from=builder /app/package*.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/prisma ./prisma

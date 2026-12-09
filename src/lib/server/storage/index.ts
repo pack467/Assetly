@@ -40,7 +40,9 @@ export function validateJpegBuffer(buffer: Buffer, mimeType?: string | null): vo
 	if (buffer.byteLength > MAX_EVIDENCE_BYTES) {
 		throw new AppError(
 			'VALIDATION_ERROR',
-			`Ukuran foto bukti melebihi batas maksimum 5 MB (${buffer.byteLength} byte).`
+			`Ukuran foto bukti melebihi batas maksimum 5 MB (${buffer.byteLength} byte).`,
+			{ maxBytes: MAX_EVIDENCE_BYTES, receivedBytes: buffer.byteLength },
+			413
 		);
 	}
 

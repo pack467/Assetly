@@ -1,19 +1,56 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { assertCan } from '$lib/server/policy';
 import { uploadEvidence } from '$lib/server/services/evidenceService';
-import { uploadEvidenceMetaSchema } from '$lib/shared/schemas/loan';
+import { MAX_EVIDENCE_BYTES } from '$lib/server/storage';
+import {
+	MAX_EVIDENCE_BASE64_CHARS,
+	uploadEvidenceMetaSchema
+} from '$lib/shared/schemas/loan';
 import { AppError, toErrorResponse } from '$lib/shared/errors';
+
+const MAX_TRANSPORT_BODY_BYTES = 8 * 1024 * 1024; // 8 MB batas amplop multipart / base64 JSON
 
 export const POST: RequestHandler = async (event) => {
 	try {
+		// Tolak permintaan tidak terautentikasi SEBELUM body multipart / JSON dibaca ke memori
+		assertCan(event.locals.user, 'asset:read');
+
+		const rawContentLength = event.request.headers.get('content-length');
+		if (rawContentLength !== null && rawContentLength.trim() !== '') {
+			const contentLength = Number(rawContentLength);
+			if (Number.isFinite(contentLength) && contentLength > MAX_TRANSPORT_BODY_BYTES) {
+				throw new AppError(
+					'VALIDATION_ERROR',
+					'Ukuran permintaan unggah foto melebihi batas maksimum yang diizinkan.',
+					{ maxBytes: MAX_EVIDENCE_BYTES, contentLength },
+					413
+				);
+			}
+		}
+
 		const contentType = (event.request.headers.get('content-type') || '').toLowerCase();
-		const ip = event.getClientAddress?.() ?? undefined;
+		let ip: string | undefined;
+		try {
+			ip = event.getClientAddress?.() ?? undefined;
+		} catch {
+			ip = undefined;
+		}
 
 		if (contentType.includes('multipart/form-data')) {
 			const formData = await event.request.formData();
 			const filePart = formData.get('file') ?? formData.get('photo') ?? formData.get('image');
 			if (!(filePart instanceof File)) {
 				throw new AppError('VALIDATION_ERROR', 'Berkas foto (field "file") wajib diunggah.');
+			}
+
+			if (filePart.size > MAX_EVIDENCE_BYTES) {
+				throw new AppError(
+					'VALIDATION_ERROR',
+					`Ukuran foto bukti melebihi batas maksimum 5 MB (${filePart.size} byte).`,
+					{ maxBytes: MAX_EVIDENCE_BYTES, receivedBytes: filePart.size },
+					413
+				);
 			}
 
 			const arrayBuf = await filePart.arrayBuffer();
@@ -31,9 +68,9 @@ export const POST: RequestHandler = async (event) => {
 				takenAtDevice: formData.get('takenAtDevice'),
 				uploadedAtDevice: (formData.get('uploadedAtDevice') as string) || null,
 				gpsAvailable: rawGps === 'true' || rawGps === '1',
-				latitude: rawLat !== null && rawLat !== '' ? Number(rawLat) : null,
-				longitude: rawLng !== null && rawLng !== '' ? Number(rawLng) : null,
-				accuracyM: rawAcc !== null && rawAcc !== '' ? Number(rawAcc) : null,
+				latitude: rawLat !== null && String(rawLat).trim() !== '' ? Number(rawLat) : null,
+				longitude: rawLng !== null && String(rawLng).trim() !== '' ? Number(rawLng) : null,
+				accuracyM: rawAcc !== null && String(rawAcc).trim() !== '' ? Number(rawAcc) : null,
 				isMockLocation: rawMock === 'true' || rawMock === '1',
 				locationId: (formData.get('locationId') as string) || null,
 				locationNote: (formData.get('locationNote') as string) || null,
@@ -50,6 +87,20 @@ export const POST: RequestHandler = async (event) => {
 		}
 
 		const body = await event.request.json();
+		if (
+			typeof body === 'object' &&
+			body !== null &&
+			typeof (body as { imageBase64?: unknown }).imageBase64 === 'string' &&
+			(body as { imageBase64: string }).imageBase64.length > MAX_EVIDENCE_BASE64_CHARS
+		) {
+			throw new AppError(
+				'VALIDATION_ERROR',
+				'Ukuran foto bukti melebihi batas maksimum 5 MB.',
+				{ maxBytes: MAX_EVIDENCE_BYTES },
+				413
+			);
+		}
+
 		const meta = uploadEvidenceMetaSchema.parse(body);
 		if (!meta.imageBase64) {
 			throw new AppError(

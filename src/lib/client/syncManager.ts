@@ -259,23 +259,50 @@ async function executeSyncPendingOperations(
 		await storage.put(item);
 
 		try {
-			// LANGKAH 1: Unggah foto bukti di latar belakang jika ada dan belum terunggah
+			// LANGKAH 1: Unggah foto bukti di latar belakang sebagai FormData biner (menghindari pembengkakan ukuran +33% Base64 JSON)
 			if (item.pendingEvidence && !item.pendingEvidence.uploadedEvidenceId) {
 				const ev = item.pendingEvidence;
-				const evRes = await api.post('/api/v1/evidence', {
-					purpose: ev.purpose,
-					captureSource: ev.captureSource,
-					takenAtDevice: ev.takenAtDevice,
-					uploadedAtDevice: new Date().toISOString(),
-					gpsAvailable: ev.gpsAvailable,
-					latitude: ev.latitude,
-					longitude: ev.longitude,
-					accuracyM: ev.accuracyM,
-					isMockLocation: ev.isMockLocation,
-					locationId: ev.locationId,
-					imageBase64: ev.imageBase64,
-					mimeType: ev.mimeType
-				});
+				const cleanedBase64 = ev.imageBase64.trim().replace(/^data:[^;]+;base64,/i, '');
+				let photoBytes: Uint8Array<ArrayBuffer>;
+				if (typeof Buffer !== 'undefined') {
+					const decoded = Buffer.from(cleanedBase64, 'base64');
+					photoBytes = new Uint8Array(decoded.byteLength);
+					photoBytes.set(decoded);
+				} else {
+					const binaryStr = atob(cleanedBase64);
+					photoBytes = new Uint8Array(binaryStr.length);
+					for (let i = 0; i < binaryStr.length; i++) {
+						photoBytes[i] = binaryStr.charCodeAt(i);
+					}
+				}
+
+				const mimeType = ev.mimeType || 'image/jpeg';
+				const formData = new FormData();
+				const photoBlob =
+					typeof File !== 'undefined'
+						? new File([photoBytes], 'evidence.jpg', { type: mimeType })
+						: new Blob([photoBytes], { type: mimeType });
+				formData.set('file', photoBlob, 'evidence.jpg');
+				formData.set('purpose', ev.purpose);
+				formData.set('captureSource', ev.captureSource);
+				formData.set('takenAtDevice', ev.takenAtDevice);
+				formData.set('uploadedAtDevice', new Date().toISOString());
+				formData.set('gpsAvailable', String(ev.gpsAvailable));
+				if (ev.latitude !== null && ev.latitude !== undefined) {
+					formData.set('latitude', String(ev.latitude));
+				}
+				if (ev.longitude !== null && ev.longitude !== undefined) {
+					formData.set('longitude', String(ev.longitude));
+				}
+				if (ev.accuracyM !== null && ev.accuracyM !== undefined) {
+					formData.set('accuracyM', String(ev.accuracyM));
+				}
+				formData.set('isMockLocation', String(ev.isMockLocation));
+				if (ev.locationId) {
+					formData.set('locationId', ev.locationId);
+				}
+
+				const evRes = await api.post('/api/v1/evidence', formData);
 
 				if (!evRes.ok) {
 					let evErrorBody: ApiErrorShape | null = null;

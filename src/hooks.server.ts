@@ -37,9 +37,15 @@ export const handle: Handle = async ({ event, resolve }) => {
 	event.locals.user = null;
 	event.locals.sessionId = null;
 
+	const hasOriginHeader = event.request.headers.has('origin');
 	const requestOrigin = event.request.headers.get('origin')?.trim() || null;
 	const corsHeaders = getCorsHeadersForOrigin(requestOrigin);
 	const method = event.request.method.toUpperCase();
+	const secFetchSite = event.request.headers.get('sec-fetch-site')?.trim().toLowerCase() || null;
+	const isBrowserCrossOriginFetch =
+		secFetchSite !== null && secFetchSite !== 'same-origin' && secFetchSite !== 'none';
+	const contentType = (event.request.headers.get('content-type') || '').toLowerCase();
+	const isJsonContentType = contentType.includes('application/json');
 
 	// Tangani preflight OPTIONS untuk endpoint API (termasuk origin Capacitor)
 	if (method === 'OPTIONS' && event.url.pathname.startsWith('/api/')) {
@@ -83,11 +89,14 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const isPublicTokenBootstrapEndpoint =
 		event.url.pathname === '/api/v1/auth/login' || event.url.pathname === '/api/v1/auth/refresh';
 
-	// Bagian 12 (#1): Pengecekan Origin / CSRF eksplisit untuk seluruh metode tulis (POST, PUT, PATCH, DELETE)
+	// Bagian 12 (#1): Pengecekan Origin / CSRF terpusat untuk seluruh metode tulis (POST, PUT, PATCH, DELETE)
 	if (STATE_CHANGING_METHODS.has(method)) {
 		if (hasBearerHeader) {
-			// Request dengan Bearer (APK Capacitor / klien API): bila mengirim header Origin lintas-origin, wajib terdaftar di CORS_ALLOWED_ORIGINS
-			if (requestOrigin && !isSameOrigin && !corsHeaders) {
+			// Request dengan Bearer (APK Capacitor / klien API): bila mengirim header Origin atau Sec-Fetch-Site lintas-origin, wajib terdaftar di CORS_ALLOWED_ORIGINS
+			const hasDisallowedOriginHeader =
+				hasOriginHeader &&
+				(!requestOrigin || requestOrigin === 'null' || (!isSameOrigin && !corsHeaders));
+			if (hasDisallowedOriginHeader || (isBrowserCrossOriginFetch && !corsHeaders)) {
 				const forbiddenBearer = toErrorResponse(
 					new AppError('FORBIDDEN', 'Origin permintaan tidak diizinkan oleh kebijakan CORS.')
 				);
@@ -96,11 +105,20 @@ export const handle: Handle = async ({ event, resolve }) => {
 				return forbiddenBearer;
 			}
 		} else {
-			// Request tanpa Bearer (berbasis cookie di Web Admin): WAJIB same-origin (Origin === event.url.origin).
-			// Pengecualian terbatas hanya untuk /auth/login dan /auth/refresh dari origin Capacitor yang diizinkan di CORS_ALLOWED_ORIGINS
-			// (di mana /auth/refresh lintas-origin hanya menerima refreshToken dari body JSON, tidak pernah dari cookie).
-			const allowedCapacitorBootstrap = isPublicTokenBootstrapEndpoint && corsHeaders !== null;
-			if (!isSameOrigin && !allowedCapacitorBootstrap) {
+			// Request tanpa Bearer (berbasis cookie di Web Admin): WAJIB same-origin (Origin === event.url.origin dan bukan request cross-site browser).
+			// Pengecualian terbatas hanya untuk /auth/login dan /auth/refresh dari:
+			// 1) origin Capacitor yang diizinkan di CORS_ALLOWED_ORIGINS, atau
+			// 2) klien native APK / HTTP yang tidak mengirim header Origin sama sekali (bukan "Origin: null"), bukan fetch lintas-situs browser, dan memakai Content-Type: application/json (tidak dapat dikirim oleh HTML <form> CSRF).
+			const allowedSameOriginCookie = isSameOrigin && !isBrowserCrossOriginFetch;
+			const allowedCapacitorBootstrap =
+				isPublicTokenBootstrapEndpoint && corsHeaders !== null;
+			const allowedNativeJsonBootstrap =
+				isPublicTokenBootstrapEndpoint &&
+				!hasOriginHeader &&
+				!isBrowserCrossOriginFetch &&
+				isJsonContentType;
+
+			if (!allowedSameOriginCookie && !allowedCapacitorBootstrap && !allowedNativeJsonBootstrap) {
 				const csrfResp = toErrorResponse(
 					new AppError(
 						'FORBIDDEN',
