@@ -5,7 +5,11 @@ import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { createEvidenceSignedUrl } from '$lib/server/storage';
 import { isValidAssetStatusTransition } from '$lib/shared/enums';
 import { AppError } from '$lib/shared/errors';
-import { assertEvidenceNotUsed, validateEvidenceOwnershipAndPurpose } from './evidenceService';
+import {
+	assertEvidenceNotUsed,
+	validateAndAssertEvidenceUnused,
+	validateEvidenceOwnershipAndPurpose
+} from './evidenceService';
 import type { z } from 'zod';
 import type { createLoanSchema, returnLoanItemSchema } from '$lib/shared/schemas/loan';
 
@@ -127,15 +131,20 @@ export async function createLoan(
 		throw new AppError('EVIDENCE_REQUIRED', 'Data foto bukti (Evidence) tidak ditemukan.');
 	}
 
-	// Pemulihan idempoten bila operasi peminjaman milik pengguna sendiri sudah pernah berhasil
-	// sebelum SyncOperation sempat tercatat (mencegah CONFLICT/REJECTED palsu saat kirim ulang)
+	// Pemulihan idempoten HANYA bila operasi peminjaman aktif/menunggu milik pengguna sendiri tanpa konflik clientOpId
+	// sudah pernah berhasil sebelum SyncOperation sempat tercatat (mencegah pakai-ulang foto pinjaman lama yang sudah selesai)
 	if (normalizedItems.length === 1) {
 		const recoveredItem = await db.loanItem.findFirst({
 			where: {
 				assetId: normalizedItems[0].assetId,
 				checkoutEvidenceId: evidenceIdsList[0],
+				returnedAt: null,
 				loan: {
-					createdById: actor.id
+					createdById: actor.id,
+					status: { in: ['ACTIVE', 'PENDING_APPROVAL'] },
+					...(input.clientOpId
+						? { OR: [{ clientOpId: input.clientOpId }, { clientOpId: null }] }
+						: { clientOpId: null })
 				}
 			},
 			include: {
@@ -161,8 +170,13 @@ export async function createLoan(
 
 	try {
 		const createdLoan = await runInTx(outerTx, async (tx) => {
-			// 3. Satu Evidence hanya boleh dipakai sekali
-			await assertEvidenceNotUsed(tx, evidenceIdsList);
+			// 3. Kunci & validasi ulang satu Evidence hanya boleh dipakai sekali di dalam transaksi (L4)
+			await validateAndAssertEvidenceUnused(tx, {
+				actor,
+				evidenceIds: evidenceIdsList,
+				expectedPurpose: 'CHECKOUT',
+				actionLabel: 'peminjaman'
+			});
 
 			const assets = await tx.asset.findMany({
 				where: { id: { in: Array.from(uniqueAssetIds) } },
@@ -328,6 +342,12 @@ export async function createLoan(
 					return { loan: existing, idempotentReplay: true };
 				}
 			}
+			if (target.includes('checkoutEvidenceId') || target.includes('evidence')) {
+				throw new AppError(
+					'DUPLICATE_OPERATION',
+					'Foto bukti (Evidence) ini sudah pernah digunakan dan tidak boleh dipakai ulang.'
+				);
+			}
 			throw new AppError(
 				'ALREADY_BORROWED_CONFLICT',
 				'Barang sedang dipinjam oleh pengguna lain (ditolak oleh constraint database BR-02).'
@@ -429,8 +449,13 @@ export async function returnLoanItem(
 	const now = new Date();
 
 	const result = await runInTx(outerTx, async (tx) => {
-		// 3. Satu Evidence hanya boleh dipakai sekali (tidak boleh sudah terpakai untuk pinjam atau kembali lain)
-		await assertEvidenceNotUsed(tx, [input.evidenceId]);
+		// 3. Kunci & pastikan satu Evidence hanya boleh dipakai sekali di dalam transaksi (L4)
+		await validateAndAssertEvidenceUnused(tx, {
+			actor,
+			evidenceIds: [input.evidenceId],
+			expectedPurpose: 'RETURN',
+			actionLabel: 'pengembalian'
+		});
 
 		const claimed = await tx.loanItem.updateMany({
 			where: {

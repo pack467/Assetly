@@ -430,6 +430,14 @@ export async function confirmHandover(
 		}
 
 		if (hasNewEvidence && input.evidenceId) {
+			if (freshHandover.evidenceId !== null) {
+				throw new AppError(
+					'DUPLICATE_OPERATION',
+					'Serah terima ini sudah memiliki foto bukti yang terlampir dan tidak dapat ditimpa.',
+					{ existingEvidenceId: freshHandover.evidenceId, attemptedEvidenceId: input.evidenceId },
+					409
+				);
+			}
 			await validateHandoverEvidence(tx, actor, input.evidenceId);
 		}
 

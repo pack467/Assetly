@@ -1,6 +1,7 @@
 import type { EvidencePurpose } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { writeAuditLog, type DbTx } from '$lib/server/audit';
+import { lockEvidences } from '$lib/server/locks';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
 import { evaluateEvidenceRisk, loadUserEvidenceRiskContext } from '$lib/server/risk';
 import {
@@ -250,7 +251,12 @@ export async function getEvidenceDetail(actor: PolicyUser | null | undefined, ev
  * Handover (serah terima), maupun tutup shift (SHIFT_CLOSED).
  */
 export async function assertEvidenceNotUsed(tx: DbTx, evidenceIds: string[]): Promise<void> {
-	const [usedInLoanItem, usedInHandover, usedInShiftClose] = await Promise.all([
+	if (evidenceIds.length === 0) return;
+
+	// Kunci eksklusif berurutan (L4: evidenceId ASC) untuk mencegah balapan pemakaian ganda paralel di READ COMMITTED
+	await lockEvidences(tx, evidenceIds);
+
+	const [usedInLoanItem, usedInHandover, usedInShiftCloseRows] = await Promise.all([
 		tx.loanItem.findFirst({
 			where: {
 				OR: [{ checkoutEvidenceId: { in: evidenceIds } }, { returnEvidenceId: { in: evidenceIds } }]
@@ -261,25 +267,23 @@ export async function assertEvidenceNotUsed(tx: DbTx, evidenceIds: string[]): Pr
 			where: { evidenceId: { in: evidenceIds } },
 			select: { id: true, evidenceId: true }
 		}),
-		tx.auditLog.findFirst({
-			where: {
-				action: { in: ['SHIFT_CLOSED', 'SHIFT_FORCE_CLOSED_BY_ADMIN'] },
-				OR: evidenceIds.map((id) => ({
-					after: {
-						path: ['evidenceId'],
-						equals: id
-					}
-				}))
-			},
-			select: { id: true }
-		})
+		tx.$queryRaw<Array<{ id: string; evidenceId: string }>>`
+			SELECT "id", ("after"->>'evidenceId') AS "evidenceId"
+			FROM "AuditLog"
+			WHERE "action" IN ('SHIFT_CLOSED', 'SHIFT_FORCE_CLOSED_BY_ADMIN')
+			  AND ("after"->>'evidenceId') = ANY(${evidenceIds}::text[])
+			LIMIT 1
+		`
 	]);
+
+	const usedInShiftClose = usedInShiftCloseRows[0] ?? null;
 
 	if (usedInLoanItem || usedInHandover || usedInShiftClose) {
 		const duplicateId =
 			usedInLoanItem?.checkoutEvidenceId ??
 			usedInLoanItem?.returnEvidenceId ??
 			usedInHandover?.evidenceId ??
+			usedInShiftClose?.evidenceId ??
 			evidenceIds[0];
 		throw new AppError(
 			'DUPLICATE_OPERATION',
@@ -356,6 +360,11 @@ export async function validateAndAssertEvidenceUnused(
 		actionLabel: string;
 	}
 ): Promise<void> {
+	if (params.evidenceIds.length === 0) return;
+
+	// Kunci evidenceId ASC terlebih dahulu sebelum membaca dan memvalidasi status pemakaiannya
+	await lockEvidences(tx, params.evidenceIds);
+
 	const evidences = await tx.evidence.findMany({
 		where: { id: { in: params.evidenceIds } }
 	});

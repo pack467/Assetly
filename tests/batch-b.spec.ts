@@ -1,32 +1,130 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../src/lib/server/db';
+import type { PolicyUser } from '../src/lib/server/policy';
+import { uploadEvidence } from '../src/lib/server/services/evidenceService';
+import { createLoan, returnLoanItem } from '../src/lib/server/services/loanService';
+import { createHandover, confirmHandover } from '../src/lib/server/services/handoverService';
+import {
+	openShift,
+	closeShift,
+	getActiveOutstandingLoanItems
+} from '../src/lib/server/services/shiftService';
+
+const VALID_JPEG_BUFFER = Buffer.from([
+	0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48,
+	0x00, 0x48, 0x00, 0x00, 0xff, 0xd9
+]);
 
 describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks Database', () => {
 	let testUserId = '';
 	let testCategoryId = '';
+	let testLocationId = '';
+	let adminActor: PolicyUser;
+	let officerActor: PolicyUser;
+	let borrowerA: PolicyUser;
+	let borrowerB: PolicyUser;
+
+	async function mintEvidence(
+		actor: PolicyUser,
+		purpose: 'CHECKOUT' | 'RETURN' | 'HANDOVER'
+	) {
+		const res = await uploadEvidence(actor, {
+			meta: {
+				purpose,
+				captureSource: 'CAMERA',
+				takenAtDevice: new Date().toISOString(),
+				gpsAvailable: true,
+				latitude: -6.2,
+				longitude: 106.8166,
+				accuracyM: 8,
+				isMockLocation: false,
+				locationId: testLocationId
+			},
+			fileBuffer: VALID_JPEG_BUFFER
+		});
+		return res.evidence;
+	}
+
+	async function mintAsset(label: string) {
+		return prisma.asset.create({
+			data: {
+				code: `AST-BB-${randomUUID().slice(0, 8).toUpperCase()}`,
+				qrToken: `qr-bb-${randomUUID()}`,
+				name: label,
+				categoryId: testCategoryId,
+				status: 'AVAILABLE'
+			}
+		});
+	}
 
 	beforeAll(async () => {
 		await prisma.$connect();
 		const suffix = randomUUID().slice(0, 8);
-		const user = await prisma.user.create({
-			data: {
-				name: `Penguji Batch B ${suffix}`,
-				email: `batch-b-${suffix}@itam.local`,
-				passwordHash: 'hash',
-				role: 'OFFICER',
-				isActive: true
-			}
-		});
+		const [uAdmin, user, uBorA, uBorB] = await Promise.all([
+			prisma.user.create({
+				data: {
+					name: `Admin Batch B ${suffix}`,
+					email: `admin-bb-${suffix}@itam.local`,
+					passwordHash: 'hash',
+					role: 'ADMIN',
+					mfaSecret: 'JBSWY3DPEHPK3PXP',
+					isActive: true
+				}
+			}),
+			prisma.user.create({
+				data: {
+					name: `Penguji Batch B ${suffix}`,
+					email: `batch-b-${suffix}@itam.local`,
+					passwordHash: 'hash',
+					role: 'OFFICER',
+					isActive: true
+				}
+			}),
+			prisma.user.create({
+				data: {
+					name: `Peminjam A Batch B ${suffix}`,
+					email: `bora-bb-${suffix}@itam.local`,
+					passwordHash: 'hash',
+					role: 'BORROWER',
+					isActive: true
+				}
+			}),
+			prisma.user.create({
+				data: {
+					name: `Peminjam B Batch B ${suffix}`,
+					email: `borb-bb-${suffix}@itam.local`,
+					passwordHash: 'hash',
+					role: 'BORROWER',
+					isActive: true
+				}
+			})
+		]);
 		testUserId = user.id;
+		adminActor = { id: uAdmin.id, role: 'ADMIN', isActive: true };
+		officerActor = { id: user.id, role: 'OFFICER', isActive: true };
+		borrowerA = { id: uBorA.id, role: 'BORROWER', isActive: true };
+		borrowerB = { id: uBorB.id, role: 'BORROWER', isActive: true };
 
-		const cat = await prisma.category.create({
-			data: {
-				name: `Kategori Batch B ${suffix}`,
-				requiresApproval: false
-			}
-		});
+		const [cat, loc] = await Promise.all([
+			prisma.category.create({
+				data: {
+					name: `Kategori Batch B ${suffix}`,
+					requiresApproval: false
+				}
+			}),
+			prisma.location.create({
+				data: {
+					name: `Lokasi Batch B ${suffix}`,
+					latitude: -6.2,
+					longitude: 106.8166,
+					radiusM: 100,
+					isActive: true
+				}
+			})
+		]);
 		testCategoryId = cat.id;
+		testLocationId = loc.id;
 	});
 
 	afterAll(async () => {
@@ -127,6 +225,150 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 				await prisma.shift.update({
 					where: { id: openShift1.id },
 					data: { status: 'CLOSED', closedAt: new Date() }
+				});
+			}
+		});
+	});
+
+	describe('2. Pemusatan Single-Use Evidence, Kunci lockEvidences, & Proteksi Penimpaan (#10)', () => {
+		it('menolak pemakaian ulang Evidence dari SHIFT_FORCE_CLOSED_BY_ADMIN, menolak penimpaan Handover.evidenceId, dan menolak replay checkoutEvidenceId lama pada pinjaman COMPLETED', async () => {
+			// Siapkan aset & pinjaman aktif untuk diuji
+			const asset = await mintAsset('Laptop Uji Evidence #10');
+			const evCheckout1 = await mintEvidence(borrowerA, 'CHECKOUT');
+			const loan1 = await createLoan(borrowerA, {
+				assetId: asset.id,
+				evidenceId: evCheckout1.id,
+				purpose: 'Uji Evidence #10',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString(),
+				clientOpId: `op-ev10-a-${randomUUID()}`
+			});
+
+			// A. Admin menutup darurat shift petugas dengan foto HANDOVER -> foto yang sama TIDAK BOLEH lolos di createHandover
+			const openedShift = await openShift(officerActor, { note: 'Shift Uji Force Close' });
+			try {
+				const evForceShift = await mintEvidence(adminActor, 'HANDOVER');
+				const allOut = await getActiveOutstandingLoanItems();
+				await closeShift(adminActor, openedShift.shift.id, {
+					emergencyCloseReason: 'Petugas sakit mendadak perlu tutup darurat',
+					evidenceId: evForceShift.id,
+					items: allOut.map((o) => ({
+						loanItemId: o.loanItemId,
+						reason: 'Masih dibawa peminjam aktif'
+					}))
+				});
+
+				await expect(
+					createHandover(adminActor, {
+						loanId: loan1.loan.id,
+						giverId: adminActor.id,
+						receiverId: borrowerA.id,
+						evidenceId: evForceShift.id
+					})
+				).rejects.toMatchObject({
+					code: 'DUPLICATE_OPERATION',
+					status: 409
+				});
+			} finally {
+				await prisma.shift.updateMany({
+					where: { id: openedShift.shift.id, status: 'OPEN' },
+					data: { status: 'CLOSED', closedAt: new Date() }
+				});
+			}
+
+			// B. Handover yang sudah dibuat dengan foto bukti pemberi (evHoGiver) TIDAK BOLEH ditimpa dengan foto baru oleh penerima saat confirmHandover
+			const evHoGiver = await mintEvidence(borrowerA, 'HANDOVER');
+			const ho = await createHandover(borrowerA, {
+				loanId: loan1.loan.id,
+				giverId: borrowerA.id,
+				receiverId: borrowerB.id,
+				evidenceId: evHoGiver.id,
+				autoConfirmGiver: true
+			});
+
+			const evHoReceiver = await mintEvidence(borrowerB, 'HANDOVER');
+			await expect(
+				confirmHandover(borrowerB, ho.handover.id, { evidenceId: evHoReceiver.id })
+			).rejects.toMatchObject({
+				status: 409
+			});
+
+			// Kembalikan barang agar loan1 menjadi COMPLETED
+			const evRet1 = await mintEvidence(borrowerA, 'RETURN');
+			await returnLoanItem(borrowerA, loan1.loan.items[0].id, {
+				returnCondition: 'NORMAL',
+				evidenceId: evRet1.id
+			});
+
+			// C. Mengirim createLoan baru (clientOpId baru) pada aset yang sama dengan checkoutEvidenceId lama (evCheckout1) WAJIB ditolak DUPLICATE_OPERATION (bukan 200 idempotentReplay!)
+			await expect(
+				createLoan(borrowerA, {
+					assetId: asset.id,
+					evidenceId: evCheckout1.id,
+					purpose: 'Coba Pakai Ulang Foto Pinjaman Lama',
+					expectedReturnAt: new Date(Date.now() + 86400_000).toISOString(),
+					clientOpId: `op-ev10-new-${randomUUID()}`
+				})
+			).rejects.toMatchObject({
+				code: 'DUPLICATE_OPERATION',
+				status: 409
+			});
+		});
+
+		it('mencegah balapan paralel (Promise.all) pemakaian satu Evidence yang sama lintas createHandover dan closeShift lewat lockEvidences', async () => {
+			const asset = await mintAsset('Proyektor Race Evidence #10');
+			const evOut = await mintEvidence(officerActor, 'CHECKOUT');
+			const loanRes = await createLoan(officerActor, {
+				borrowerId: borrowerA.id,
+				assetId: asset.id,
+				evidenceId: evOut.id,
+				purpose: 'Uji Race Evidence',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString()
+			});
+
+			const shiftRes = await openShift(officerActor, { note: 'Shift Race Evidence' });
+			try {
+				const sharedHandoverEv = await mintEvidence(officerActor, 'HANDOVER');
+				const allOut = await getActiveOutstandingLoanItems();
+
+				// Jalankan createHandover dan closeShift secara paralel memakai sharedHandoverEv yang SAMA
+				// (Tanpa lockEvidences, closeShift hanya menulis ke JSON AuditLog sehingga tidak tertangkap unique index Handover!)
+				const raceResults = await Promise.allSettled([
+					createHandover(officerActor, {
+						loanId: loanRes.loan.id,
+						giverId: officerActor.id,
+						receiverId: borrowerA.id,
+						evidenceId: sharedHandoverEv.id
+					}),
+					closeShift(officerActor, shiftRes.shift.id, {
+						note: 'Tutup shift paralel',
+						evidenceId: sharedHandoverEv.id,
+						items: allOut.map((o) => ({
+							loanItemId: o.loanItemId,
+							reason: 'Masih dipakai peminjam'
+						}))
+					})
+				]);
+
+				const succeeded = raceResults.filter((r) => r.status === 'fulfilled');
+				const failed = raceResults.filter(
+					(r): r is PromiseRejectedResult => r.status === 'rejected'
+				);
+
+				expect(succeeded).toHaveLength(1);
+				expect(failed).toHaveLength(1);
+				expect(failed[0].reason).toMatchObject({
+					code: 'DUPLICATE_OPERATION',
+					status: 409
+				});
+			} finally {
+				await prisma.shift.updateMany({
+					where: { id: shiftRes.shift.id, status: 'OPEN' },
+					data: { status: 'CLOSED', closedAt: new Date() }
+				});
+				const evRet = await mintEvidence(officerActor, 'RETURN');
+				await returnLoanItem(officerActor, loanRes.loan.items[0].id, {
+					returnCondition: 'NORMAL',
+					evidenceId: evRet.id
 				});
 			}
 		});
