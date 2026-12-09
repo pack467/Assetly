@@ -7,6 +7,7 @@ import { handle } from '../src/hooks.server';
 import { prisma } from '../src/lib/server/db';
 import { hashPassword } from '../src/lib/server/auth/password';
 import { loginUser } from '../src/lib/server/auth/service';
+import { ACCESSTOKEN_COOKIE, REFRESHTOKEN_COOKIE } from '../src/lib/server/auth/tokens';
 import { logger } from '../src/lib/server/logger';
 import { deletePrivateEvidenceFile, MAX_EVIDENCE_BYTES } from '../src/lib/server/storage';
 import { toErrorResponse } from '../src/lib/shared/errors';
@@ -37,6 +38,7 @@ describe('Batch A: Upload Foto >512KB, FormData Sync, Error Mapping (413/400/409
 		isActive: boolean;
 	};
 	let borrowerAccessToken = '';
+	let borrowerRefreshToken = '';
 	let testLocationId = '';
 	const plainPassword = 'BatchAPassword!2026';
 	const createdImageKeys: string[] = [];
@@ -79,6 +81,7 @@ describe('Batch A: Upload Foto >512KB, FormData Sync, Error Mapping (413/400/409
 			ip: '127.0.0.1'
 		});
 		borrowerAccessToken = loginRes.accessToken;
+		borrowerRefreshToken = loginRes.refreshToken;
 	});
 
 	afterAll(async () => {
@@ -494,6 +497,92 @@ describe('Batch A: Upload Foto >512KB, FormData Sync, Error Mapping (413/400/409
 				resolve: async () => new Response('should-block-cookie-no-origin', { status: 200 })
 			});
 			expect(cookieEndpointNoOrigin.status).toBe(403);
+		} finally {
+			process.env.CORS_ALLOWED_ORIGINS = prevCors;
+		}
+	});
+
+	it('6. menolak POST ber-cookie sesi aktif dari Origin asing (https://evil.example) dengan Content-Type multipart/form-data dan application/x-www-form-urlencoded (403 CSRF)', async () => {
+		const prevCors = process.env.CORS_ALLOWED_ORIGINS;
+		process.env.CORS_ALLOWED_ORIGINS = 'https://localhost,capacitor://localhost';
+
+		const activeSessionCookies = {
+			get: (name: string) => {
+				if (name === ACCESSTOKEN_COOKIE) return borrowerAccessToken;
+				if (name === REFRESHTOKEN_COOKIE) return borrowerRefreshToken;
+				return undefined;
+			},
+			set: () => {},
+			delete: () => {}
+		};
+
+		try {
+			let handlerReached = false;
+
+			// A. Serangan CSRF multipart/form-data dengan cookie sesi aktif & Origin asing -> WAJIB 403 sebelum mencapai handler
+			const evilFormData = new FormData();
+			evilFormData.set(
+				'file',
+				new File([new Uint8Array(buildJpegBufferOfSize(1024))], 'csrf.jpg', {
+					type: 'image/jpeg'
+				})
+			);
+			evilFormData.set('purpose', 'CHECKOUT');
+			evilFormData.set('takenAtDevice', new Date().toISOString());
+
+			const multipartCsrfRes = await handle({
+				event: {
+					url: new URL('http://itam.local/api/v1/evidence'),
+					request: new Request('http://itam.local/api/v1/evidence', {
+						method: 'POST',
+						headers: {
+							origin: 'https://evil.example',
+							cookie: `${ACCESSTOKEN_COOKIE}=${borrowerAccessToken}; ${REFRESHTOKEN_COOKIE}=${borrowerRefreshToken}`
+						},
+						body: evilFormData
+					}),
+					locals: {} as App.Locals,
+					cookies: activeSessionCookies as never,
+					getClientAddress: () => '127.0.0.1'
+				} as never,
+				resolve: async () => {
+					handlerReached = true;
+					return new Response('should-never-reach-handler', { status: 200 });
+				}
+			});
+
+			expect(multipartCsrfRes.status).toBe(403);
+			expect(handlerReached).toBe(false);
+			const multipartErrBody = await multipartCsrfRes.json();
+			expect(multipartErrBody.error.code).toBe('FORBIDDEN');
+
+			// B. Serangan CSRF application/x-www-form-urlencoded dengan cookie sesi aktif & Origin asing -> WAJIB 403 sebelum mencapai handler
+			const urlEncodedCsrfRes = await handle({
+				event: {
+					url: new URL('http://itam.local/api/v1/loans'),
+					request: new Request('http://itam.local/api/v1/loans', {
+						method: 'POST',
+						headers: {
+							origin: 'https://evil.example',
+							'content-type': 'application/x-www-form-urlencoded',
+							cookie: `${ACCESSTOKEN_COOKIE}=${borrowerAccessToken}; ${REFRESHTOKEN_COOKIE}=${borrowerRefreshToken}`
+						},
+						body: 'purpose=SeranganCSRF&expectedReturnAt=2026-12-31'
+					}),
+					locals: {} as App.Locals,
+					cookies: activeSessionCookies as never,
+					getClientAddress: () => '127.0.0.1'
+				} as never,
+				resolve: async () => {
+					handlerReached = true;
+					return new Response('should-never-reach-handler', { status: 200 });
+				}
+			});
+
+			expect(urlEncodedCsrfRes.status).toBe(403);
+			expect(handlerReached).toBe(false);
+			const urlEncodedErrBody = await urlEncodedCsrfRes.json();
+			expect(urlEncodedErrBody.error.code).toBe('FORBIDDEN');
 		} finally {
 			process.env.CORS_ALLOWED_ORIGINS = prevCors;
 		}
