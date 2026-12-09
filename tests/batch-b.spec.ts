@@ -1,6 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../src/lib/server/db';
+import {
+	lockLoan,
+	lockUsers,
+	lockEvidences,
+	trackAssetRowLockInTest
+} from '../src/lib/server/locks';
 import type { PolicyUser } from '../src/lib/server/policy';
 import { uploadEvidence } from '../src/lib/server/services/evidenceService';
 import { changeAssetSpecialStatus } from '../src/lib/server/services/assetService';
@@ -1166,6 +1172,31 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 					}
 				}
 			}
+		});
+	});
+
+	describe('9. Guard Hierarki Urutan Lock L0->L5 saat NODE_ENV=test (#12 Verifikasi)', () => {
+		it('melempar error segera bila transaksi mencoba mengambil lock level lebih rendah setelah level lebih tinggi atau kunci L5 tidak berurutan ASC', async () => {
+			await expect(
+				prisma.$transaction(async (tx) => {
+					await lockLoan(tx, '00000000-0000-0000-0000-000000000002');
+					await lockUsers(tx, ['00000000-0000-0000-0000-000000000001']);
+				})
+			).rejects.toThrow(/Pelanggaran urutan lock L0->L5/);
+
+			await expect(
+				prisma.$transaction(async (tx) => {
+					trackAssetRowLockInTest(tx, '00000000-0000-0000-0000-000000000005');
+					await lockEvidences(tx, ['00000000-0000-0000-0000-000000000004']);
+				})
+			).rejects.toThrow(/Pelanggaran urutan lock L0->L5/);
+
+			await expect(
+				prisma.$transaction(async (tx) => {
+					trackAssetRowLockInTest(tx, '00000000-0000-0000-0000-00000000000b');
+					trackAssetRowLockInTest(tx, '00000000-0000-0000-0000-00000000000a');
+				})
+			).rejects.toThrow(/Pelanggaran urutan kunci ASC pada L5/);
 		});
 	});
 });

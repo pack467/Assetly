@@ -1,7 +1,7 @@
 import { Prisma, type LoanStatus } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { runInTx, writeAuditLog, type DbTx } from '$lib/server/audit';
-import { lockLoan, lockSyncOp, lockUsers } from '$lib/server/locks';
+import { lockLoan, lockSyncOp, lockUsers, trackAssetRowLockInTest } from '$lib/server/locks';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { createEvidenceSignedUrl } from '$lib/server/storage';
 import { isValidAssetStatusTransition } from '$lib/shared/enums';
@@ -273,10 +273,11 @@ export async function createLoan(
 
 			// Kunci dan ubah status tiap barang secara atomik dalam urutan assetId ASC baku (L5) untuk mencegah deadlock 40P01 (#12)
 			const sortedItemsForLock = [...normalizedItems].sort((a, b) =>
-				a.assetId.localeCompare(b.assetId)
+				a.assetId < b.assetId ? -1 : a.assetId > b.assetId ? 1 : 0
 			);
 			for (const item of sortedItemsForLock) {
 				const asset = assetMap.get(item.assetId)!;
+				trackAssetRowLockInTest(tx, asset.id);
 				const updatedCount = await tx.asset.updateMany({
 					where: {
 						id: asset.id,
@@ -605,6 +606,7 @@ export async function returnLoanItem(
 		}
 
 		// 4. Klaim atomik status & versi Asset (L5) agar tidak pernah menimpa status LOST / perubahan paralel lain
+		trackAssetRowLockInTest(tx, freshItem.assetId);
 		const claimedAsset = await tx.asset.updateMany({
 			where: {
 				id: freshItem.assetId,
@@ -783,7 +785,7 @@ export async function approveLoan(
 		}
 
 		const sortedApproveItems = [...existing.items].sort((a, b) =>
-			a.assetId.localeCompare(b.assetId)
+			a.assetId < b.assetId ? -1 : a.assetId > b.assetId ? 1 : 0
 		);
 		for (const item of sortedApproveItems) {
 			if (!isValidAssetStatusTransition(item.asset.status, 'BORROWED')) {
@@ -792,6 +794,7 @@ export async function approveLoan(
 					`Barang ${item.asset.code} tidak dalam status PENDING_APPROVAL.`
 				);
 			}
+			trackAssetRowLockInTest(tx, item.assetId);
 			const claimedAsset = await tx.asset.updateMany({
 				where: {
 					id: item.assetId,
@@ -885,7 +888,7 @@ export async function rejectLoan(
 		}
 
 		const sortedRejectItems = [...existing.items].sort((a, b) =>
-			a.assetId.localeCompare(b.assetId)
+			a.assetId < b.assetId ? -1 : a.assetId > b.assetId ? 1 : 0
 		);
 		for (const item of sortedRejectItems) {
 			if (!isValidAssetStatusTransition(item.asset.status, 'AVAILABLE')) {
@@ -894,6 +897,7 @@ export async function rejectLoan(
 					`Barang ${item.asset.code} tidak dalam status PENDING_APPROVAL.`
 				);
 			}
+			trackAssetRowLockInTest(tx, item.assetId);
 			const claimedAsset = await tx.asset.updateMany({
 				where: {
 					id: item.assetId,

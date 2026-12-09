@@ -3,6 +3,95 @@ import type { DbTx } from '$lib/server/audit';
 export type GlobalGuardName = 'user_last_admin_guard' | 'asset_code_seq';
 
 type LockNamespace = 'sync_op' | 'guard' | 'user' | 'shift_user' | 'loan' | 'evidence';
+type TrackedNamespace = LockNamespace | 'asset_row';
+
+const LOCK_LEVEL_BY_NAMESPACE: Record<TrackedNamespace, number> = {
+	sync_op: 0,
+	guard: 1,
+	user: 2,
+	shift_user: 3,
+	loan: 3,
+	evidence: 4,
+	asset_row: 5
+};
+
+const NAMESPACE_TIEBREAKER: Record<TrackedNamespace, number> = {
+	sync_op: 0,
+	guard: 1,
+	user: 2,
+	shift_user: 30,
+	loan: 31,
+	evidence: 40,
+	asset_row: 50
+};
+
+interface TxLockTrackerState {
+	maxLevel: number;
+	lastTiebreaker: number;
+	lastNamespace: TrackedNamespace;
+	lastKey: string;
+	heldLocks: Set<string>;
+}
+
+const txLockTracker = new WeakMap<object, TxLockTrackerState>();
+
+function compareCanonicalAsc(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function assertLockOrderInTest(tx: DbTx, namespace: TrackedNamespace, key: string): void {
+	if (process.env.NODE_ENV !== 'test') return;
+
+	const lockId = `${namespace}:${key}`;
+	const level = LOCK_LEVEL_BY_NAMESPACE[namespace];
+	const tiebreaker = NAMESPACE_TIEBREAKER[namespace];
+	const prev = txLockTracker.get(tx as unknown as object);
+
+	if (prev) {
+		if (prev.heldLocks.has(lockId)) {
+			return;
+		}
+		if (level < prev.maxLevel) {
+			throw new Error(
+				`Pelanggaran urutan lock L0->L5: mencoba mengambil L${level} (${namespace}:${key}) setelah L${prev.maxLevel} (${prev.lastNamespace}:${prev.lastKey}).`
+			);
+		}
+		if (level === prev.maxLevel) {
+			if (tiebreaker < prev.lastTiebreaker) {
+				throw new Error(
+					`Pelanggaran urutan namespace lock pada L${level}: mencoba mengambil ${namespace}:${key} setelah ${prev.lastNamespace}:${prev.lastKey}.`
+				);
+			}
+			if (namespace === prev.lastNamespace && compareCanonicalAsc(key, prev.lastKey) < 0) {
+				throw new Error(
+					`Pelanggaran urutan kunci ASC pada L${level} (${namespace}): mencoba mengambil "${key}" setelah "${prev.lastKey}".`
+				);
+			}
+		}
+		prev.maxLevel = level;
+		prev.lastTiebreaker = tiebreaker;
+		prev.lastNamespace = namespace;
+		prev.lastKey = key;
+		prev.heldLocks.add(lockId);
+		return;
+	}
+
+	txLockTracker.set(tx as unknown as object, {
+		maxLevel: level,
+		lastTiebreaker: tiebreaker,
+		lastNamespace: namespace,
+		lastKey: key,
+		heldLocks: new Set([lockId])
+	});
+}
+
+/**
+ * Guard khusus NODE_ENV=test untuk memverifikasi penguncian baris Asset (L5) selalu diambil
+ * setelah L0..L4 dan berurutan assetId ASC. Tidak menjalankan query apapun di produksi.
+ */
+export function trackAssetRowLockInTest(tx: DbTx, assetId: string): void {
+	assertLockOrderInTest(tx, 'asset_row', assetId.trim());
+}
 
 /**
  * Hierarki urutan pengambilan PostgreSQL Transaction-Level Advisory Lock (L0 -> L5):
@@ -21,6 +110,7 @@ async function acquireAdvisoryXactLock(
 	namespace: LockNamespace,
 	key: string
 ): Promise<void> {
+	assertLockOrderInTest(tx, namespace, key);
 	await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${namespace}), hashtext(${key}))`;
 }
 
@@ -32,7 +122,7 @@ function uniqueSortedKeys(keys: Iterable<string>): string[] {
 			set.add(trimmed);
 		}
 	}
-	return Array.from(set).sort((a, b) => a.localeCompare(b));
+	return Array.from(set).sort(compareCanonicalAsc);
 }
 
 /** L0: Kunci operasi sinkronisasi per clientOpId (paling luar). */

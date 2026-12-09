@@ -3,7 +3,7 @@ import QRCode from 'qrcode';
 import type { AssetStatus, Prisma } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { writeAuditLog, type DbTx } from '$lib/server/audit';
-import { lockGlobalGuard, lockLoan } from '$lib/server/locks';
+import { lockGlobalGuard, lockLoan, trackAssetRowLockInTest } from '$lib/server/locks';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { isValidAssetStatusTransition } from '$lib/shared/enums';
 import { AppError } from '$lib/shared/errors';
@@ -631,7 +631,7 @@ export async function changeAssetSpecialStatus(
 				select: { loanId: true }
 			});
 			const distinctLoanIds = Array.from(new Set(openItems.map((i) => i.loanId))).sort((a, b) =>
-				a.localeCompare(b)
+				a < b ? -1 : a > b ? 1 : 0
 			);
 			for (const activeLoanId of distinctLoanIds) {
 				await lockLoan(tx, activeLoanId);
@@ -639,6 +639,7 @@ export async function changeAssetSpecialStatus(
 		}
 
 		// Klaim atomik status + version untuk mencegah balapan transisi status khusus (L5)
+		trackAssetRowLockInTest(tx, id);
 		const claimed = await tx.asset.updateMany({
 			where: {
 				id,

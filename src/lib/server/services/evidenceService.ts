@@ -250,12 +250,7 @@ export async function getEvidenceDetail(actor: PolicyUser | null | undefined, ev
  * Memastikan foto bukti (Evidence) belum pernah digunakan pada LoanItem (pinjam/kembali),
  * Handover (serah terima), maupun tutup shift (SHIFT_CLOSED).
  */
-export async function assertEvidenceNotUsed(tx: DbTx, evidenceIds: string[]): Promise<void> {
-	if (evidenceIds.length === 0) return;
-
-	// Kunci eksklusif berurutan (L4: evidenceId ASC) untuk mencegah balapan pemakaian ganda paralel di READ COMMITTED
-	await lockEvidences(tx, evidenceIds);
-
+async function verifyEvidenceNotReferencedInDb(tx: DbTx, evidenceIds: string[]): Promise<void> {
 	const [usedInLoanItem, usedInHandover, usedInShiftCloseRows] = await Promise.all([
 		tx.loanItem.findFirst({
 			where: {
@@ -291,6 +286,14 @@ export async function assertEvidenceNotUsed(tx: DbTx, evidenceIds: string[]): Pr
 			{ evidenceId: duplicateId }
 		);
 	}
+}
+
+export async function assertEvidenceNotUsed(tx: DbTx, evidenceIds: string[]): Promise<void> {
+	if (evidenceIds.length === 0) return;
+
+	// Kunci eksklusif berurutan (L4: evidenceId ASC) untuk mencegah balapan pemakaian ganda paralel di READ COMMITTED
+	await lockEvidences(tx, evidenceIds);
+	await verifyEvidenceNotReferencedInDb(tx, evidenceIds);
 }
 
 /**
@@ -383,5 +386,5 @@ export async function validateAndAssertEvidenceUnused(
 		actionLabel: params.actionLabel
 	});
 
-	await assertEvidenceNotUsed(tx, params.evidenceIds);
+	await verifyEvidenceNotReferencedInDb(tx, params.evidenceIds);
 }
