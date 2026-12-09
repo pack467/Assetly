@@ -20,6 +20,7 @@
 		"prisma:generate": "prisma generate",
 		"prisma:migrate": "prisma migrate deploy",
 		"db:seed": "node scripts/seed.mjs",
+		"admin:enroll-totp": "node scripts/enroll-admin-totp.mjs",
 		"db:local:init": "node scripts/local-pg.mjs init",
 		"db:local:start": "node scripts/local-pg.mjs start",
 		"db:local:stop": "node scripts/local-pg.mjs stop",

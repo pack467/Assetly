@@ -103,6 +103,7 @@ model User {
   role          Role     @default(BORROWER)
   isActive      Boolean  @default(true)
   mfaSecret     String?  // verifikasi dua langkah (wajib untuk ADMIN)
+  lastTotpStep  Int?     // langkah waktu TOTP terakhir yang diterima untuk mencegah replay OTP (#8)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 

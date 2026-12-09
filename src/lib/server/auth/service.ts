@@ -1,5 +1,5 @@
 import { prisma } from '$lib/server/db';
-import { writeAuditLog } from '$lib/server/audit';
+import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
 import { AppError } from '$lib/shared/errors';
 import { verifyPassword } from './password';
@@ -11,7 +11,7 @@ import {
 	signAccessToken,
 	verifyAccessToken
 } from './tokens';
-import { verifyTotpCode } from './totp';
+import { verifyTotpCodeWithStep } from './totp';
 
 export interface LoginParams {
 	email: string;
@@ -42,48 +42,110 @@ export async function loginUser(params: LoginParams) {
 		throw new AppError('UNAUTHENTICATED', 'Email atau password salah.');
 	}
 
-	// BR-19: Akun ADMIN wajib verifikasi dua langkah (TOTP) bila mfaSecret sudah diatur
-	if (user.role === 'ADMIN' && user.mfaSecret) {
-		if (!params.totpCode || !verifyTotpCode(user.mfaSecret, params.totpCode)) {
+	// BR-19 (#8): Akun ADMIN wajib memiliki mfaSecret (fail-closed) dan diverifikasi dengan anti-replay TOTP
+	let matchedTotpStep: number | null = null;
+	if (user.role === 'ADMIN') {
+		if (!user.mfaSecret) {
+			await writeAuditLog(prisma, {
+				actorId: user.id,
+				action: 'ADMIN_LOGIN_BLOCKED_NO_MFA',
+				entityType: 'User',
+				entityId: user.id,
+				after: { email: user.email, reason: 'MISSING_MFA_SECRET' },
+				ip: params.ip ?? null
+			});
+			throw new AppError(
+				'FORBIDDEN',
+				'Akun Administrator wajib mengaktifkan verifikasi dua langkah (TOTP) terlebih dahulu melalui skrip bootstrap server (BR-19).'
+			);
+		}
+
+		if (!params.totpCode) {
 			recordFailedLoginAttempt(rateKey);
 			throw new AppError('UNAUTHENTICATED', 'Kode verifikasi dua langkah (TOTP) tidak valid.');
 		}
-	}
 
-	clearLoginRateLimit(rateKey);
+		const totpCheck = verifyTotpCodeWithStep(user.mfaSecret, params.totpCode);
+		if (!totpCheck.valid || totpCheck.matchedStep === null) {
+			recordFailedLoginAttempt(rateKey);
+			throw new AppError('UNAUTHENTICATED', 'Kode verifikasi dua langkah (TOTP) tidak valid.');
+		}
+
+		if (user.lastTotpStep !== null && user.lastTotpStep >= totpCheck.matchedStep) {
+			recordFailedLoginAttempt(rateKey);
+			throw new AppError(
+				'UNAUTHENTICATED',
+				'Kode verifikasi dua langkah (TOTP) sudah pernah digunakan. Silakan tunggu kode berikutnya.'
+			);
+		}
+
+		matchedTotpStep = totpCheck.matchedStep;
+	}
 
 	const rawRefreshToken = generateRefreshToken();
 	const refreshTokenHash = hashRefreshToken(rawRefreshToken);
 	const now = new Date();
 	const expiresAt = new Date(now.getTime() + REFRESH_TOKEN_TTL_MS);
 
-	const session = await prisma.$transaction(async (tx) => {
-		const createdSession = await tx.session.create({
-			data: {
-				userId: user.id,
-				refreshTokenHash,
-				deviceInfo: params.deviceInfo ?? null,
-				createdAt: now,
-				lastSeenAt: now,
-				expiresAt
+	let session;
+	try {
+		session = await prisma.$transaction(async (tx) => {
+			if (matchedTotpStep !== null) {
+				const claimedStep = await tx.user.updateMany({
+					where: {
+						id: user.id,
+						isActive: true,
+						role: 'ADMIN',
+						mfaSecret: user.mfaSecret,
+						OR: [{ lastTotpStep: null }, { lastTotpStep: { lt: matchedTotpStep } }]
+					},
+					data: {
+						lastTotpStep: matchedTotpStep
+					}
+				});
+
+				if (claimedStep.count === 0) {
+					throw new AppError(
+						'UNAUTHENTICATED',
+						'Kode verifikasi dua langkah (TOTP) sudah pernah digunakan. Silakan tunggu kode berikutnya.'
+					);
+				}
 			}
-		});
 
-		await writeAuditLog(tx, {
-			actorId: user.id,
-			action: 'USER_LOGIN',
-			entityType: 'Session',
-			entityId: createdSession.id,
-			after: {
-				userId: user.id,
-				deviceInfo: params.deviceInfo ?? null,
-				expiresAt: expiresAt.toISOString()
-			},
-			ip: params.ip ?? null
-		});
+			const createdSession = await tx.session.create({
+				data: {
+					userId: user.id,
+					refreshTokenHash,
+					deviceInfo: params.deviceInfo ?? null,
+					createdAt: now,
+					lastSeenAt: now,
+					expiresAt
+				}
+			});
 
-		return createdSession;
-	});
+			await writeAuditLog(tx, {
+				actorId: user.id,
+				action: 'USER_LOGIN',
+				entityType: 'Session',
+				entityId: createdSession.id,
+				after: {
+					userId: user.id,
+					deviceInfo: params.deviceInfo ?? null,
+					expiresAt: expiresAt.toISOString()
+				},
+				ip: params.ip ?? null
+			});
+
+			return createdSession;
+		}, DEFAULT_TX_OPTIONS);
+	} catch (err) {
+		if (err instanceof AppError && err.code === 'UNAUTHENTICATED') {
+			recordFailedLoginAttempt(rateKey);
+		}
+		throw err;
+	}
+
+	clearLoginRateLimit(rateKey);
 
 	const accessToken = await signAccessToken({
 		sub: user.id,

@@ -48,6 +48,16 @@ async function main() {
 			console.log(`Generated One-Time Admin Password: ${adminPass}`);
 		}
 		console.log(`TOTP Base32 Secret: ${secret.base32}`);
+	} else if (existingAdmin.role === 'ADMIN' && !existingAdmin.mfaSecret) {
+		const secret = new OTPAuth.Secret({ size: 20 });
+		await prisma.user.update({
+			where: { id: existingAdmin.id },
+			data: {
+				mfaSecret: secret.base32,
+				lastTotpStep: null
+			}
+		});
+		console.log(`Backfilled missing TOTP Base32 Secret for existing ADMIN ${existingAdmin.email}: ${secret.base32}`);
 	} else {
 		console.log(`Admin ${adminEmail} already exists.`);
 	}
