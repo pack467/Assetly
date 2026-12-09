@@ -1,6 +1,13 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../src/lib/server/db';
+import { toErrorResponse } from '../src/lib/shared/errors';
+import { signAccessToken } from '../src/lib/server/auth/tokens';
+import { createMobileApiClient } from '../src/lib/client/api';
+import { createMemoryTokenStorage } from '../src/lib/client/tokenStorage';
+import { createMemoryOfflineQueueStorage } from '../src/lib/client/offlineQueue';
+import { enqueueOfflineOperation, syncPendingOperations } from '../src/lib/client/syncManager';
 import {
 	lockLoan,
 	lockUsers,
@@ -1197,6 +1204,104 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 					trackAssetRowLockInTest(tx, '00000000-0000-0000-0000-00000000000a');
 				})
 			).rejects.toThrow(/Pelanggaran urutan kunci ASC pada L5/);
+		});
+	});
+
+	describe('10. Pemetaan Error Konkurensi (P2028, P2034, 40P01, 40001 -> 503 Retryable) & FK Restrict P2003 -> 409 (#12 Verifikasi)', () => {
+		it('memetakan P2028, P2034, SQLSTATE 40P01 & 40001 ke 503 + Retry-After (diperlakukan sementara oleh syncManager) serta P2003 penghapusan User ber-AuditLog ke 409 bersih', async () => {
+			const p2028 = new Prisma.PrismaClientKnownRequestError(
+				'Transaction API error: Unable to start a transaction in the given time.',
+				{ code: 'P2028', clientVersion: '6.19.3' }
+			);
+			const p2034 = new Prisma.PrismaClientKnownRequestError(
+				'Transaction failed due to a write conflict or a deadlock. Please retry your transaction',
+				{ code: 'P2034', clientVersion: '6.19.3' }
+			);
+			const pg40P01 = new Prisma.PrismaClientUnknownRequestError(
+				'ConnectorError(PostgresError { code: "40P01", message: "deadlock detected" })',
+				{ clientVersion: '6.19.3' }
+			);
+			const pg40001 = new Prisma.PrismaClientUnknownRequestError(
+				'ConnectorError(PostgresError { code: "40001", message: "could not serialize access due to concurrent update" })',
+				{ clientVersion: '6.19.3' }
+			);
+
+			for (const transientErr of [p2028, p2034, pg40P01, pg40001]) {
+				const res = toErrorResponse(transientErr);
+				expect(res.status).toBe(503);
+				expect(res.headers.get('retry-after')).toBe('2');
+			}
+
+			// Verifikasi syncManager menganggap 503 dari toErrorResponse sebagai gangguan sementara (tetap PENDING + backoff)
+			const validJwt = await signAccessToken({
+				sub: borrowerA.id,
+				sid: randomUUID(),
+				role: 'BORROWER',
+				email: 'ba@itam.local',
+				name: 'Borrower A'
+			});
+			const tokenStorage = createMemoryTokenStorage({
+				accessToken: validJwt,
+				refreshToken: 'dummy-refresh-token'
+			});
+			const apiClient = createMobileApiClient({
+				baseUrl: 'http://itam.internal',
+				storage: tokenStorage,
+				fetchFn: async () => toErrorResponse(p2034)
+			});
+
+			const storage = createMemoryOfflineQueueStorage();
+			const queued = await enqueueOfflineOperation(
+				{
+					userId: borrowerA.id,
+					type: 'SHIFT_OPEN',
+					label: 'Buka Shift Uji Retry 503',
+					payload: { note: 'Uji Retry 503 Konkurensi' }
+				},
+				storage
+			);
+
+			await syncPendingOperations({
+				apiClient,
+				storage,
+				force: true
+			});
+
+			const afterTransient = await storage.getById(queued.clientOpId);
+			expect(afterTransient?.syncState).toBe('PENDING');
+			expect(afterTransient?.retryCount).toBe(1);
+			expect(afterTransient?.nextRetryAt).not.toBeNull();
+
+			// Verifikasi penghapusan User yang sudah punya AuditLog (ON DELETE RESTRICT -> P2003) menghasilkan 409 bersih
+			const auditedUser = await prisma.user.create({
+				data: {
+					name: 'User Dengan AuditLog P2003',
+					email: `p2003-${randomUUID().slice(0, 8)}@itam.local`,
+					passwordHash: 'hash',
+					role: 'BORROWER',
+					isActive: false
+				}
+			});
+			await prisma.auditLog.create({
+				data: {
+					actorId: auditedUser.id,
+					action: 'TEST_RESTRICT_P2003',
+					entityType: 'User',
+					entityId: auditedUser.id
+				}
+			});
+
+			let caughtDeleteErr: unknown = null;
+			try {
+				await prisma.user.delete({ where: { id: auditedUser.id } });
+			} catch (err) {
+				caughtDeleteErr = err;
+			}
+			expect(caughtDeleteErr).not.toBeNull();
+			const restrictRes = toErrorResponse(caughtDeleteErr);
+			expect(restrictRes.status).toBe(409);
+			const restrictBody = await restrictRes.json();
+			expect(JSON.stringify(restrictBody)).not.toContain('AuditLog_actorId_fkey');
 		});
 	});
 });

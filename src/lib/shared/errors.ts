@@ -116,6 +116,64 @@ function isPrismaUniqueConstraintError(err: unknown): boolean {
 	);
 }
 
+const FK_RESTRICT_PG_SQLSTATE_REGEX = /\b(23001|23503)\b/;
+
+function isPrismaForeignKeyConstraintError(err: unknown): boolean {
+	if (
+		err instanceof Prisma.PrismaClientKnownRequestError &&
+		(err.code === 'P2003' || err.code === 'P2014')
+	) {
+		return true;
+	}
+	if (err && typeof err === 'object') {
+		const code = (err as { code?: unknown }).code;
+		if (code === 'P2003' || code === 'P2014' || code === '23001' || code === '23503') {
+			return true;
+		}
+		const name = (err as { name?: unknown }).name;
+		const message = (err as { message?: unknown }).message;
+		if (
+			typeof message === 'string' &&
+			(name === 'PrismaClientUnknownRequestError' ||
+				name === 'PrismaClientKnownRequestError' ||
+				err instanceof Prisma.PrismaClientUnknownRequestError) &&
+			FK_RESTRICT_PG_SQLSTATE_REGEX.test(message)
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+const TRANSIENT_PG_SQLSTATE_REGEX = /\b(40P01|40001|55P03)\b/;
+
+function isPrismaTransientConcurrencyError(err: unknown): boolean {
+	if (
+		err instanceof Prisma.PrismaClientKnownRequestError &&
+		(err.code === 'P2028' || err.code === 'P2034')
+	) {
+		return true;
+	}
+	if (err && typeof err === 'object') {
+		const code = (err as { code?: unknown }).code;
+		if (code === 'P2028' || code === 'P2034' || code === '40P01' || code === '40001' || code === '55P03') {
+			return true;
+		}
+		const name = (err as { name?: unknown }).name;
+		const message = (err as { message?: unknown }).message;
+		if (
+			typeof message === 'string' &&
+			(name === 'PrismaClientUnknownRequestError' ||
+				name === 'PrismaClientKnownRequestError' ||
+				err instanceof Prisma.PrismaClientUnknownRequestError) &&
+			TRANSIENT_PG_SQLSTATE_REGEX.test(message)
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
 export function toErrorResponse(err: unknown): Response {
 	if (err instanceof AppError) {
 		return json(
@@ -169,6 +227,38 @@ export function toErrorResponse(err: unknown): Response {
 				}
 			},
 			{ status: 409 }
+		);
+	}
+
+	if (isPrismaForeignKeyConstraintError(err)) {
+		return json(
+			{
+				error: {
+					code: 'INVALID_STATUS_TRANSITION' satisfies ErrorCode,
+					message:
+						'Data tidak dapat dihapus atau diubah karena masih direferensikan oleh catatan terkait.'
+				}
+			},
+			{ status: 409 }
+		);
+	}
+
+	if (isPrismaTransientConcurrencyError(err)) {
+		logger.warn({ err }, 'Transient database concurrency/lock contention error');
+		return json(
+			{
+				error: {
+					code: 'INTERNAL_ERROR' satisfies ErrorCode,
+					message:
+						'Server sedang sibuk memproses transaksi bersamaan. Silakan coba lagi beberapa saat lagi.'
+				}
+			},
+			{
+				status: 503,
+				headers: {
+					'Retry-After': '2'
+				}
+			}
 		);
 	}
 

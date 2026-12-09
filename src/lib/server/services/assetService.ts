@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import QRCode from 'qrcode';
 import type { AssetStatus, Prisma } from '@prisma/client';
 import { prisma } from '$lib/server/db';
-import { writeAuditLog, type DbTx } from '$lib/server/audit';
+import { DEFAULT_TX_OPTIONS, writeAuditLog, type DbTx } from '$lib/server/audit';
 import { lockGlobalGuard, lockLoan, trackAssetRowLockInTest } from '$lib/server/locks';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { isValidAssetStatusTransition } from '$lib/shared/enums';
@@ -441,7 +441,7 @@ export async function createAsset(
 		});
 
 		return asset;
-	});
+	}, DEFAULT_TX_OPTIONS);
 
 	return { asset: created };
 }
@@ -592,7 +592,7 @@ export async function updateAsset(
 		});
 
 		return asset;
-	});
+	}, DEFAULT_TX_OPTIONS);
 
 	return { asset: updated };
 }
@@ -792,7 +792,7 @@ export async function changeAssetSpecialStatus(
 		});
 
 		return asset;
-	});
+	}, DEFAULT_TX_OPTIONS);
 
 	return { asset: updated };
 }

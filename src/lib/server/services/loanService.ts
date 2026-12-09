@@ -1,6 +1,6 @@
 import { Prisma, type LoanStatus } from '@prisma/client';
 import { prisma } from '$lib/server/db';
-import { runInTx, writeAuditLog, type DbTx } from '$lib/server/audit';
+import { DEFAULT_TX_OPTIONS, runInTx, writeAuditLog, type DbTx } from '$lib/server/audit';
 import { lockLoan, lockSyncOp, lockUsers, trackAssetRowLockInTest } from '$lib/server/locks';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { createEvidenceSignedUrl } from '$lib/server/storage';
@@ -835,7 +835,7 @@ export async function approveLoan(
 		});
 
 		return loan;
-	});
+	}, DEFAULT_TX_OPTIONS);
 
 	return { loan: updated };
 }
@@ -951,7 +951,7 @@ export async function rejectLoan(
 		});
 
 		return loan;
-	});
+	}, DEFAULT_TX_OPTIONS);
 
 	return { loan: updated };
 }

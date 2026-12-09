@@ -3,6 +3,11 @@ import { prisma } from '$lib/server/db';
 
 export type DbTx = Prisma.TransactionClient | PrismaClient;
 
+export const DEFAULT_TX_OPTIONS = {
+	maxWait: 10_000,
+	timeout: 15_000
+} as const;
+
 export async function runInTx<T>(
 	tx: DbTx | undefined,
 	fn: (client: DbTx) => Promise<T>,
@@ -11,7 +16,7 @@ export async function runInTx<T>(
 	if (tx) {
 		return fn(tx);
 	}
-	return rootClient.$transaction((newTx) => fn(newTx));
+	return rootClient.$transaction((newTx) => fn(newTx), DEFAULT_TX_OPTIONS);
 }
 
 export interface AuditLogEntryInput {

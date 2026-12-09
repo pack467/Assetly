@@ -1,5 +1,5 @@
 import { prisma } from '$lib/server/db';
-import { writeAuditLog } from '$lib/server/audit';
+import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
 import { lockGlobalGuard, lockUsers } from '$lib/server/locks';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
 import { hashPassword } from '$lib/server/auth/password';
@@ -139,7 +139,7 @@ export async function createUser(
 		});
 
 		return user;
-	});
+	}, DEFAULT_TX_OPTIONS);
 
 	return {
 		user: {
@@ -324,7 +324,7 @@ export async function updateUser(
 		});
 
 		return user;
-	});
+	}, DEFAULT_TX_OPTIONS);
 
 	return {
 		user: {

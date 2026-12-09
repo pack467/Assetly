@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '$lib/server/db';
-import { runInTx, writeAuditLog, type DbTx } from '$lib/server/audit';
+import { DEFAULT_TX_OPTIONS, runInTx, writeAuditLog, type DbTx } from '$lib/server/audit';
 import { lockLoan, lockUsers } from '$lib/server/locks';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
 import { createEvidenceSignedUrl } from '$lib/server/storage';
@@ -693,7 +693,7 @@ export async function confirmHandover(
 					}
 				}
 			}
-		});
+		}, DEFAULT_TX_OPTIONS);
 		throw staleCleanupConflictError;
 	}
 
