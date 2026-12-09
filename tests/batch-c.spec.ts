@@ -7,11 +7,13 @@ import { generateTotpSecret } from '../src/lib/server/auth/totp';
 import {
 	loginUser,
 	refreshUserSession,
+	logoutUserSession,
 	resolveAuthenticatedSession
 } from '../src/lib/server/auth/service';
 import { ACCESSTOKEN_COOKIE, REFRESHTOKEN_COOKIE } from '../src/lib/server/auth/tokens';
 import { updateUser } from '../src/lib/server/services/userService';
 import { PATCH as patchUserHandler } from '../src/routes/api/v1/users/[id]/+server';
+import { POST as logoutPostHandler } from '../src/routes/api/v1/auth/logout/+server';
 // @ts-expect-error modul skrip CLI ESM tanpa file deklarasi .d.ts
 import { enrollAdminTotp } from '../scripts/enroll-admin-totp.mjs';
 
@@ -268,6 +270,181 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 				ip: '10.122.2.2'
 			});
 			expect(reloginAdmin.user.id).toBe(adminDb.id);
+		});
+	});
+
+	describe('3. Grace Window Refresh 10 Detik, Logout via Body refreshToken, & Balapan Refresh vs Logout (#6 Server, #8)', () => {
+		it('mendukung grace window 10 detik pada refreshUserSession untuk perangkat yang sama (termasuk retry setelah koneksi terputus) sekaligus menolak replay dari deviceInfo berbeda', async () => {
+			const suffix = randomUUID().slice(0, 8);
+			const user = await prisma.user.create({
+				data: {
+					name: `Borrower Grace ${suffix}`,
+					email: `grace-${suffix}@itam.local`,
+					passwordHash,
+					role: 'BORROWER',
+					isActive: true
+				}
+			});
+
+			const initial = await loginUser({
+				email: user.email,
+				password: plainPassword,
+				deviceInfo: 'Capacitor/Android Assetly 0.1.0',
+				ip: '10.123.1.10'
+			});
+
+			// A. Dua panggilan refreshUserSession paralel dari perangkat yang sama -> keduanya berhasil tanpa saling menggagalkan
+			const [parA, parB] = await Promise.all([
+				refreshUserSession({
+					refreshToken: initial.refreshToken,
+					deviceInfo: 'Capacitor/Android Assetly 0.1.0',
+					ip: '10.123.1.10'
+				}),
+				refreshUserSession({
+					refreshToken: initial.refreshToken,
+					deviceInfo: 'Capacitor/Android Assetly 0.1.0',
+					ip: '10.123.1.10'
+				})
+			]);
+
+			expect(parA.refreshToken).toBe(parB.refreshToken);
+			expect(parA.accessToken).toBe(parB.accessToken);
+
+			// B. Retry jaringan dalam masa grace window 10 detik dari perangkat yang sama -> masih menerima hasil rotasi yang sama
+			const retrySameDevice = await refreshUserSession({
+				refreshToken: initial.refreshToken,
+				deviceInfo: 'Capacitor/Android Assetly 0.1.0',
+				ip: '10.123.1.10'
+			});
+			expect(retrySameDevice.refreshToken).toBe(parA.refreshToken);
+
+			// C. Replay token lama dari deviceInfo berbeda dalam masa grace window -> wajib ditolak 401 UNAUTHENTICATED
+			await expect(
+				refreshUserSession({
+					refreshToken: initial.refreshToken,
+					deviceInfo: 'Attacker/Curl 8.0',
+					ip: '10.123.1.10'
+				})
+			).rejects.toMatchObject({
+				code: 'UNAUTHENTICATED',
+				status: 401
+			});
+		});
+
+		it('mencabut sesi mobile lewat refreshToken di body POST /api/v1/auth/logout saat accessToken sudah kedaluwarsa, kompatibel body kosong, menolak JSON rusak (400), serta aman dari balapan Promise.all refresh vs logout', async () => {
+			const suffix = randomUUID().slice(0, 8);
+			const user = await prisma.user.create({
+				data: {
+					name: `Borrower Logout Race ${suffix}`,
+					email: `logout-race-${suffix}@itam.local`,
+					passwordHash,
+					role: 'BORROWER',
+					isActive: true
+				}
+			});
+
+			// 1. Mobile logout dengan refreshToken di body JSON tanpa locals.sessionId & tanpa cookie
+			const mobileSess = await loginUser({
+				email: user.email,
+				password: plainPassword,
+				deviceInfo: 'Capacitor APK',
+				ip: '10.123.2.1'
+			});
+
+			const bodyLogoutRes = await logoutPostHandler({
+				request: new Request('http://localhost/api/v1/auth/logout', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ refreshToken: mobileSess.refreshToken })
+				}),
+				locals: { requestId: 'req-lo-body', user: null, sessionId: null },
+				cookies: { get: () => undefined, delete: () => {}, set: () => {} },
+				getClientAddress: () => '10.123.2.1'
+			} as never);
+			expect(bodyLogoutRes.status).toBe(200);
+			expect(await resolveAuthenticatedSession(mobileSess.accessToken)).toBeNull();
+
+			// 2. Kompatibilitas klien lama: POST /api/v1/auth/logout tanpa body sama sekali -> 200 OK
+			const emptyLogoutRes = await logoutPostHandler({
+				request: new Request('http://localhost/api/v1/auth/logout', {
+					method: 'POST'
+				}),
+				locals: { requestId: 'req-lo-empty', user: null, sessionId: null },
+				cookies: { get: () => undefined, delete: () => {}, set: () => {} },
+				getClientAddress: () => '10.123.2.1'
+			} as never);
+			expect(emptyLogoutRes.status).toBe(200);
+
+			// 3. JSON rusak pada body POST /api/v1/auth/logout -> wajib 400 VALIDATION_ERROR
+			const badJsonLogoutRes = await logoutPostHandler({
+				request: new Request('http://localhost/api/v1/auth/logout', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: '{"refreshToken": "broken'
+				}),
+				locals: { requestId: 'req-lo-bad', user: null, sessionId: null },
+				cookies: { get: () => undefined, delete: () => {}, set: () => {} },
+				getClientAddress: () => '10.123.2.1'
+			} as never);
+			expect(badJsonLogoutRes.status).toBe(400);
+
+			// 4. Logout menggunakan refreshToken pra-rotasi yang masih berada di recentCookieRefreshes (< 10 detik setelah refresh)
+			const rotatedSess = await loginUser({
+				email: user.email,
+				password: plainPassword,
+				deviceInfo: 'Web Browser',
+				ip: '10.123.2.2'
+			});
+			const afterRefresh = await refreshUserSession({
+				refreshToken: rotatedSess.refreshToken,
+				deviceInfo: 'Web Browser',
+				ip: '10.123.2.2'
+			});
+			// Logout masih membawa token lama (rotatedSess.refreshToken) -> wajib menemukan sesi lewat recentCookieRefreshes dan mencabutnya!
+			await logoutUserSession({
+				refreshToken: rotatedSess.refreshToken,
+				ip: '10.123.2.2'
+			});
+			expect(await resolveAuthenticatedSession(afterRefresh.accessToken)).toBeNull();
+
+			// 5. Balapan paralel Promise.allSettled([refreshUserSession, logoutUserSession]) sebanyak 5 putaran -> sesi WAJIB berakhir revoked!
+			for (let round = 0; round < 5; round++) {
+				const raceLogin = await loginUser({
+					email: user.email,
+					password: plainPassword,
+					deviceInfo: `Race Device R${round}`,
+					ip: '10.123.2.3'
+				});
+
+				const [refOutcome] = await Promise.allSettled([
+					refreshUserSession({
+						refreshToken: raceLogin.refreshToken,
+						deviceInfo: `Race Device R${round}`,
+						ip: '10.123.2.3'
+					}),
+					logoutUserSession({
+						refreshToken: raceLogin.refreshToken,
+						ip: '10.123.2.3'
+					})
+				]);
+
+				const dbSession = await prisma.session.findUniqueOrThrow({
+					where: { id: raceLogin.sessionId }
+				});
+				expect(dbSession.revokedAt).not.toBeNull();
+				expect(await resolveAuthenticatedSession(raceLogin.accessToken)).toBeNull();
+
+				if (refOutcome.status === 'fulfilled') {
+					expect(await resolveAuthenticatedSession(refOutcome.value.accessToken)).toBeNull();
+					await expect(
+						refreshUserSession({
+							refreshToken: refOutcome.value.refreshToken,
+							deviceInfo: `Race Device R${round}`,
+							ip: '10.123.2.3'
+						})
+					).rejects.toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
+				}
+			}
 		});
 	});
 });

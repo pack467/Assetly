@@ -16,5 +16,10 @@ export const refreshSchema = z.object({
 	deviceInfo: z.string().trim().max(255).optional()
 });
 
+export const logoutSchema = z.object({
+	refreshToken: z.string().trim().min(10, 'Refresh token tidak valid.').optional()
+});
+
 export type LoginInput = z.infer<typeof loginSchema>;
 export type RefreshInput = z.infer<typeof refreshSchema>;
+export type LogoutInput = z.infer<typeof logoutSchema>;

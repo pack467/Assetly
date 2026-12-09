@@ -170,7 +170,7 @@ export async function loginUser(params: LoginParams) {
 	};
 }
 
-export async function refreshUserSession(params: {
+async function executeAtomicSessionRefreshRotation(params: {
 	refreshToken: string;
 	deviceInfo?: string;
 	ip?: string;
@@ -229,7 +229,7 @@ export async function refreshUserSession(params: {
 			},
 			ip: params.ip ?? null
 		});
-	});
+	}, DEFAULT_TX_OPTIONS);
 
 	const user = existingSession.user;
 	const accessToken = await signAccessToken({
@@ -255,15 +255,21 @@ export async function refreshUserSession(params: {
 	};
 }
 
-const COOKIE_REFRESH_GRACE_MS = 10_000; // 10 detik toleransi untuk request paralel berbasis cookie
+const REFRESH_GRACE_MS = 10_000; // 10 detik toleransi untuk request paralel & retry koneksi terputus (#6, #8)
+const MAX_RECENT_REFRESH_ENTRIES = 2_000;
 
-type RefreshSessionResult = Awaited<ReturnType<typeof refreshUserSession>>;
+type RefreshSessionResult = Awaited<ReturnType<typeof executeAtomicSessionRefreshRotation>>;
 
-const inFlightCookieRefreshes = new Map<string, Promise<RefreshSessionResult>>();
+const inFlightRefreshes = new Map<string, Promise<RefreshSessionResult>>();
+const inFlightByTokenHash = new Map<string, Set<Promise<RefreshSessionResult>>>();
 const recentCookieRefreshes = new Map<
 	string,
-	{ result: RefreshSessionResult; expiresGraceAtMs: number }
+	{ result: RefreshSessionResult; deviceKey: string; expiresGraceAtMs: number }
 >();
+
+function buildRefreshDeviceKey(params: { ip?: string; deviceInfo?: string }): string {
+	return `${params.ip ?? ''}|${params.deviceInfo ?? ''}`;
+}
 
 function sweepExpiredCookieRefreshGrace(nowMs = Date.now()) {
 	for (const [hash, entry] of recentCookieRefreshes.entries()) {
@@ -271,6 +277,21 @@ function sweepExpiredCookieRefreshGrace(nowMs = Date.now()) {
 			recentCookieRefreshes.delete(hash);
 		}
 	}
+}
+
+function saveRecentRefreshGrace(
+	oldHash: string,
+	entry: { result: RefreshSessionResult; deviceKey: string; expiresGraceAtMs: number }
+) {
+	if (recentCookieRefreshes.size >= MAX_RECENT_REFRESH_ENTRIES) {
+		sweepExpiredCookieRefreshGrace();
+		while (recentCookieRefreshes.size >= MAX_RECENT_REFRESH_ENTRIES) {
+			const oldestKey = recentCookieRefreshes.keys().next().value;
+			if (oldestKey === undefined) break;
+			recentCookieRefreshes.delete(oldestKey);
+		}
+	}
+	recentCookieRefreshes.set(oldHash, entry);
 }
 
 export function clearCookieRefreshGraceForSession(sessionId: string) {
@@ -289,6 +310,74 @@ export function clearRefreshGraceForUser(userId: string) {
 	}
 }
 
+export async function refreshUserSession(params: {
+	refreshToken: string;
+	deviceInfo?: string;
+	ip?: string;
+}): Promise<RefreshSessionResult> {
+	const currentHash = hashRefreshToken(params.refreshToken);
+	const deviceKey = buildRefreshDeviceKey(params);
+	const flightKey = `${currentHash}|${deviceKey}`;
+	const nowMs = Date.now();
+	sweepExpiredCookieRefreshGrace(nowMs);
+
+	const cachedGrace = recentCookieRefreshes.get(currentHash);
+	if (cachedGrace && cachedGrace.expiresGraceAtMs > nowMs) {
+		if (cachedGrace.deviceKey !== deviceKey) {
+			throw new AppError(
+				'UNAUTHENTICATED',
+				'Sesi tidak valid atau refresh token sudah digunakan.'
+			);
+		}
+		const stillValid = await resolveAuthenticatedSession(cachedGrace.result.accessToken);
+		if (stillValid) {
+			return cachedGrace.result;
+		}
+		recentCookieRefreshes.delete(currentHash);
+		throw new AppError('UNAUTHENTICATED', 'Sesi tidak valid atau telah dicabut.');
+	}
+
+	let inFlight = inFlightRefreshes.get(flightKey);
+	if (!inFlight) {
+		const promise = executeAtomicSessionRefreshRotation(params)
+			.then((result) => {
+				saveRecentRefreshGrace(currentHash, {
+					result,
+					deviceKey,
+					expiresGraceAtMs: Date.now() + REFRESH_GRACE_MS
+				});
+				return result;
+			})
+			.finally(() => {
+				inFlightRefreshes.delete(flightKey);
+				const setForHash = inFlightByTokenHash.get(currentHash);
+				if (setForHash) {
+					setForHash.delete(promise);
+					if (setForHash.size === 0) {
+						inFlightByTokenHash.delete(currentHash);
+					}
+				}
+			});
+
+		inFlight = promise;
+		inFlightRefreshes.set(flightKey, promise);
+		let setForHash = inFlightByTokenHash.get(currentHash);
+		if (!setForHash) {
+			setForHash = new Set();
+			inFlightByTokenHash.set(currentHash, setForHash);
+		}
+		setForHash.add(promise);
+	}
+
+	const result = await inFlight;
+	const stillActive = await resolveAuthenticatedSession(result.accessToken);
+	if (!stillActive) {
+		clearCookieRefreshGraceForSession(result.sessionId);
+		throw new AppError('UNAUTHENTICATED', 'Sesi tidak valid atau telah dicabut.');
+	}
+	return result;
+}
+
 /**
  * Merotasi sesi berbasis cookie (Web Admin) dengan single-flight coalescing dan masa toleransi singkat
  * agar request paralel dari halaman yang sama saat access token kedaluwarsa tidak saling menggagalkan (#5).
@@ -298,38 +387,8 @@ export async function refreshSessionFromCookie(params: {
 	deviceInfo?: string;
 	ip?: string;
 }): Promise<RefreshSessionResult | null> {
-	const currentHash = hashRefreshToken(params.refreshToken);
-	const nowMs = Date.now();
-	sweepExpiredCookieRefreshGrace(nowMs);
-
-	const cachedGrace = recentCookieRefreshes.get(currentHash);
-	if (cachedGrace && cachedGrace.expiresGraceAtMs > nowMs) {
-		const stillValid = await resolveAuthenticatedSession(cachedGrace.result.accessToken);
-		if (stillValid) {
-			return cachedGrace.result;
-		}
-		recentCookieRefreshes.delete(currentHash);
-		return null;
-	}
-
-	let inFlight = inFlightCookieRefreshes.get(currentHash);
-	if (!inFlight) {
-		inFlight = refreshUserSession(params)
-			.then((result) => {
-				recentCookieRefreshes.set(currentHash, {
-					result,
-					expiresGraceAtMs: Date.now() + COOKIE_REFRESH_GRACE_MS
-				});
-				return result;
-			})
-			.finally(() => {
-				inFlightCookieRefreshes.delete(currentHash);
-			});
-		inFlightCookieRefreshes.set(currentHash, inFlight);
-	}
-
 	try {
-		return await inFlight;
+		return await refreshUserSession(params);
 	} catch {
 		return null;
 	}
@@ -341,24 +400,57 @@ export async function logoutUserSession(params: {
 	refreshToken?: string;
 	ip?: string;
 }) {
-	if (params.sessionId) {
-		clearCookieRefreshGraceForSession(params.sessionId);
+	const tokenHash = params.refreshToken ? hashRefreshToken(params.refreshToken) : null;
+	let resolvedSessionIdFromGrace =
+		params.sessionId ??
+		(tokenHash ? recentCookieRefreshes.get(tokenHash)?.result.sessionId : undefined);
+
+	if (tokenHash) {
+		const activeFlights = inFlightByTokenHash.get(tokenHash);
+		if (activeFlights && activeFlights.size > 0) {
+			const settled = await Promise.allSettled(Array.from(activeFlights));
+			for (const s of settled) {
+				if (s.status === 'fulfilled' && !resolvedSessionIdFromGrace) {
+					resolvedSessionIdFromGrace = s.value.sessionId;
+				}
+			}
+		}
+		if (!resolvedSessionIdFromGrace) {
+			resolvedSessionIdFromGrace = recentCookieRefreshes.get(tokenHash)?.result.sessionId;
+		}
+	}
+
+	if (resolvedSessionIdFromGrace) {
+		clearCookieRefreshGraceForSession(resolvedSessionIdFromGrace);
 	}
 
 	const now = new Date();
+	let revokedSessionId: string | null = null;
+
 	await prisma.$transaction(async (tx) => {
-		const existing = params.sessionId
+		let existing = resolvedSessionIdFromGrace
 			? await tx.session.findUnique({
-					where: { id: params.sessionId }
+					where: { id: resolvedSessionIdFromGrace }
 				})
-			: params.refreshToken
-				? await tx.session.findUnique({
-						where: { refreshTokenHash: hashRefreshToken(params.refreshToken) }
-					})
-				: null;
+			: null;
+
+		if (!existing && tokenHash) {
+			existing = await tx.session.findUnique({
+				where: { refreshTokenHash: tokenHash }
+			});
+			if (!existing) {
+				const lateGraceId = recentCookieRefreshes.get(tokenHash)?.result.sessionId;
+				if (lateGraceId) {
+					existing = await tx.session.findUnique({
+						where: { id: lateGraceId }
+					});
+				}
+			}
+		}
 
 		if (!existing) return;
 
+		revokedSessionId = existing.id;
 		clearCookieRefreshGraceForSession(existing.id);
 		if (existing.revokedAt !== null) return;
 
@@ -376,7 +468,14 @@ export async function logoutUserSession(params: {
 			after: { revokedAt: now.toISOString() },
 			ip: params.ip ?? null
 		});
-	});
+	}, DEFAULT_TX_OPTIONS);
+
+	if (tokenHash) {
+		recentCookieRefreshes.delete(tokenHash);
+	}
+	if (revokedSessionId) {
+		clearCookieRefreshGraceForSession(revokedSessionId);
+	}
 }
 
 export async function revokeSessionByAdmin(params: {
