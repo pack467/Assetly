@@ -62,8 +62,7 @@ export function generateHandoverDocumentNo(now = new Date()): string {
 }
 
 export function generateSupersededMarker(handoverId: string): string {
-	const randPart = randomBytes(2).toString('hex').toUpperCase();
-	return `${SUPERSEDED_PREFIX}${handoverId.slice(0, 8)}-${randPart}`;
+	return `${SUPERSEDED_PREFIX}${handoverId.trim()}`;
 }
 
 /**

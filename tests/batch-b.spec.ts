@@ -1304,4 +1304,17 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 			expect(JSON.stringify(restrictBody)).not.toContain('AuditLog_actorId_fkey');
 		});
 	});
+
+	describe('11. Keunikan Deterministik Penanda SUPERSEDED-* per Handover (#3/#14 Verifikasi)', () => {
+		it('menyematkan UUID handoverId penuh pada penanda SUPERSEDED-* sehingga bebas risiko benturan pada kolom unik documentNo', () => {
+			const idA = 'deadbeef-1111-4000-8000-000000000001';
+			const idB = 'deadbeef-2222-4000-8000-000000000002';
+			const markerA = handoverServiceModule.generateSupersededMarker(idA);
+			const markerB = handoverServiceModule.generateSupersededMarker(idB);
+
+			expect(markerA).toBe(`SUPERSEDED-${idA}`);
+			expect(markerB).toBe(`SUPERSEDED-${idB}`);
+			expect(markerA).not.toBe(markerB);
+		});
+	});
 });
