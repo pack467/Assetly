@@ -4,9 +4,13 @@ import { prisma } from '../src/lib/server/db';
 import type { PolicyUser } from '../src/lib/server/policy';
 import { uploadEvidence } from '../src/lib/server/services/evidenceService';
 import { changeAssetSpecialStatus } from '../src/lib/server/services/assetService';
-import { createLoan, returnLoanItem } from '../src/lib/server/services/loanService';
+import { createLoan, returnLoanItem, getDashboardSummary } from '../src/lib/server/services/loanService';
 import * as handoverServiceModule from '../src/lib/server/services/handoverService';
-import { createHandover, confirmHandover } from '../src/lib/server/services/handoverService';
+import {
+	createHandover,
+	confirmHandover,
+	listHandovers
+} from '../src/lib/server/services/handoverService';
 import {
 	openShift,
 	closeShift,
@@ -612,6 +616,114 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 				returnCondition: 'NORMAL',
 				evidenceId: evRet.id
 			});
+		});
+	});
+
+	describe('5. Pembersihan Handover Menggantung Saat Pinjaman Selesai/Ditolak (#14)', () => {
+		it('otomatis menandai SUPERSEDED-* pada handover belum selesai saat Loan COMPLETED (returnLoanItem & LOST) serta mengecualikan pinjaman non-ACTIVE dari dashboard, listHandovers, dan isOverdueConfirmation', async () => {
+			// Kasus 1: Pengembalian normal menyelesaikan Loan -> handover menggantung wajib otomatis SUPERSEDED-*
+			const asset1 = await mintAsset('Laptop Zombie Handover Return #14');
+			const evOut1 = await mintEvidence(borrowerA, 'CHECKOUT');
+			const loan1 = await createLoan(borrowerA, {
+				assetId: asset1.id,
+				evidenceId: evOut1.id,
+				purpose: 'Uji Zombie Handover Return #14',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString()
+			});
+
+			const pendingHo1 = await createHandover(borrowerA, {
+				loanId: loan1.loan.id,
+				giverId: borrowerA.id,
+				receiverId: borrowerB.id,
+				autoConfirmGiver: true
+			});
+
+			const evRet1 = await mintEvidence(borrowerA, 'RETURN');
+			await returnLoanItem(borrowerA, loan1.loan.items[0].id, {
+				returnCondition: 'NORMAL',
+				evidenceId: evRet1.id
+			});
+
+			const dbHo1 = await prisma.handover.findUniqueOrThrow({
+				where: { id: pendingHo1.handover.id }
+			});
+			expect(dbHo1.documentNo).toMatch(/^SUPERSEDED-/);
+
+			const auditHo1 = await prisma.auditLog.findFirst({
+				where: {
+					action: 'HANDOVER_SUPERSEDED',
+					entityType: 'Handover',
+					entityId: pendingHo1.handover.id
+				}
+			});
+			expect(auditHo1).not.toBeNull();
+
+			// Kasus 2: Penetapan LOST oleh Admin menyelesaikan Loan -> handover menggantung wajib otomatis SUPERSEDED-*
+			const asset2 = await mintAsset('Tablet Zombie Handover LOST #14');
+			const evOut2 = await mintEvidence(borrowerA, 'CHECKOUT');
+			const loan2 = await createLoan(borrowerA, {
+				assetId: asset2.id,
+				evidenceId: evOut2.id,
+				purpose: 'Uji Zombie Handover LOST #14',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString()
+			});
+
+			const pendingHo2 = await createHandover(borrowerA, {
+				loanId: loan2.loan.id,
+				giverId: borrowerA.id,
+				receiverId: borrowerB.id,
+				autoConfirmGiver: true
+			});
+
+			await changeAssetSpecialStatus(adminActor, asset2.id, {
+				status: 'LOST',
+				note: 'Hilang saat handover belum selesai #14'
+			});
+
+			const dbHo2 = await prisma.handover.findUniqueOrThrow({
+				where: { id: pendingHo2.handover.id }
+			});
+			expect(dbHo2.documentNo).toMatch(/^SUPERSEDED-/);
+
+			// Kasus 3: Bahkan jika terdapat data historis lama dengan documentNo: null & usia > 24 jam pada Loan COMPLETED,
+			// dashboard unconfirmedHandoversCount, listHandovers(unconfirmedOnly: true), dan isOverdueConfirmation wajib bersih
+			const legacyHo = await prisma.handover.create({
+				data: {
+					loanId: loan1.loan.id,
+					giverId: borrowerA.id,
+					receiverId: borrowerB.id,
+					giverConfirmedAt: new Date(Date.now() - 48 * 3600_000),
+					receiverConfirmedAt: null,
+					documentNo: null,
+					createdAt: new Date(Date.now() - 48 * 3600_000)
+				}
+			});
+
+			try {
+				const summary = await getDashboardSummary(adminActor);
+				const unconfirmedList = await listHandovers(adminActor, {
+					unconfirmedOnly: true,
+					pageSize: 100
+				});
+				expect(unconfirmedList.items.some((h) => h.id === legacyHo.id)).toBe(false);
+
+				// Hitung hanya handover pada pinjaman ACTIVE
+				const expectedActiveUnconfirmed = await prisma.handover.count({
+					where: {
+						documentNo: null,
+						loan: { status: 'ACTIVE' },
+						OR: [{ giverConfirmedAt: null }, { receiverConfirmedAt: null }]
+					}
+				});
+				expect(summary.loans.unconfirmedHandoversCount).toBe(expectedActiveUnconfirmed);
+
+				const allForLoan1 = await listHandovers(adminActor, { loanId: loan1.loan.id });
+				const detailLegacy = allForLoan1.items.find((h) => h.id === legacyHo.id);
+				expect(detailLegacy).toBeDefined();
+				expect(detailLegacy?.isOverdueConfirmation).toBe(false);
+			} finally {
+				await prisma.handover.delete({ where: { id: legacyHo.id } });
+			}
 		});
 	});
 });

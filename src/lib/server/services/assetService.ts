@@ -7,6 +7,7 @@ import { lockGlobalGuard, lockLoan } from '$lib/server/locks';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { isValidAssetStatusTransition } from '$lib/shared/enums';
 import { AppError } from '$lib/shared/errors';
+import { supersedePendingHandoversForLoan } from './handoverService';
 import type { z } from 'zod';
 import type {
 	changeAssetStatusSchema,
@@ -758,6 +759,13 @@ export async function changeAssetSpecialStatus(
 									closedLoanItemId: activeItem.id,
 									assetId: id
 								},
+								ip: ip ?? null
+							});
+
+							await supersedePendingHandoversForLoan(tx, {
+								loanId: activeItem.loanId,
+								actorId: adminActor.id,
+								reason: 'LOAN_COMPLETED_ON_ASSET_DECLARED_LOST',
 								ip: ip ?? null
 							});
 						}

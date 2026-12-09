@@ -66,6 +66,56 @@ export function generateSupersededMarker(handoverId: string): string {
 	return `${SUPERSEDED_PREFIX}${handoverId.slice(0, 8)}-${randPart}`;
 }
 
+/**
+ * Menandai seluruh serah terima belum terkonfirmasi penuh (documentNo: null) pada suatu Loan
+ * menjadi SUPERSEDED-* ketika pinjaman ditutup (COMPLETED / REJECTED) agar tidak menjadi data menggantung (#14).
+ */
+export async function supersedePendingHandoversForLoan(
+	tx: DbTx,
+	params: {
+		loanId: string;
+		actorId: string;
+		reason: string;
+		ip?: string | null;
+	}
+): Promise<string[]> {
+	const pendingHandovers = await tx.handover.findMany({
+		where: {
+			loanId: params.loanId,
+			documentNo: null,
+			OR: [{ giverConfirmedAt: null }, { receiverConfirmedAt: null }]
+		},
+		select: { id: true }
+	});
+
+	const supersededIds: string[] = [];
+	for (const stale of pendingHandovers) {
+		const marker = generateSupersededMarker(stale.id);
+		const claimed = await tx.handover.updateMany({
+			where: { id: stale.id, documentNo: null },
+			data: { documentNo: marker }
+		});
+		if (claimed.count > 0) {
+			supersededIds.push(stale.id);
+			await writeAuditLog(tx, {
+				actorId: params.actorId,
+				action: 'HANDOVER_SUPERSEDED',
+				entityType: 'Handover',
+				entityId: stale.id,
+				before: { documentNo: null },
+				after: {
+					documentNo: marker,
+					reason: params.reason,
+					loanId: params.loanId
+				},
+				ip: params.ip ?? null
+			});
+		}
+	}
+
+	return supersededIds;
+}
+
 async function validateHandoverEvidence(
 	tx: DbTx,
 	actor: PolicyUser,
@@ -87,7 +137,11 @@ function formatHandoverRecord(h: Prisma.HandoverGetPayload<{ include: typeof HAN
 		...h,
 		isConfirmed,
 		isSuperseded,
-		isOverdueConfirmation: !isConfirmed && !isSuperseded && ageMs > HANDOVER_CONFIRMATION_SLA_MS,
+		isOverdueConfirmation:
+			h.loan.status === 'ACTIVE' &&
+			!isConfirmed &&
+			!isSuperseded &&
+			ageMs > HANDOVER_CONFIRMATION_SLA_MS,
 		evidenceSignedUrl: h.evidence
 			? createEvidenceSignedUrl(h.evidence.id, h.evidence.imageKey).url
 			: null

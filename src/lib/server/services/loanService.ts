@@ -11,6 +11,7 @@ import {
 	validateAndAssertEvidenceUnused,
 	validateEvidenceOwnershipAndPurpose
 } from './evidenceService';
+import { supersedePendingHandoversForLoan } from './handoverService';
 import type { z } from 'zod';
 import type { createLoanSchema, returnLoanItemSchema } from '$lib/shared/schemas/loan';
 
@@ -636,6 +637,13 @@ export async function returnLoanItem(
 					after: { status: 'COMPLETED', completedAt: now.toISOString() },
 					ip: ip ?? null
 				});
+
+				await supersedePendingHandoversForLoan(tx, {
+					loanId: freshItem.loanId,
+					actorId: actor.id,
+					reason: 'LOAN_COMPLETED',
+					ip: ip ?? null
+				});
 			}
 		}
 
@@ -775,6 +783,8 @@ export async function rejectLoan(
 
 	const now = new Date();
 	const updated = await prisma.$transaction(async (tx) => {
+		await lockLoan(tx, loanId);
+
 		// Klaim atomik status Loan PENDING_APPROVAL -> REJECTED (#8)
 		const claimedLoan = await tx.loan.updateMany({
 			where: {
@@ -830,6 +840,13 @@ export async function rejectLoan(
 		await tx.loanItem.updateMany({
 			where: { loanId },
 			data: { returnedAt: now }
+		});
+
+		await supersedePendingHandoversForLoan(tx, {
+			loanId,
+			actorId: adminActor.id,
+			reason: 'LOAN_REJECTED',
+			ip: ip ?? null
 		});
 
 		const loan = await tx.loan.findUniqueOrThrow({
