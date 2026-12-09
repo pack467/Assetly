@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getSafeClientIp } from '$lib/server/http/clientIp';
+import { mapEvidenceResponseDto } from '$lib/server/dto';
 import { assertCan } from '$lib/server/policy';
 import { uploadEvidence } from '$lib/server/services/evidenceService';
 import { MAX_EVIDENCE_BYTES } from '$lib/server/storage';
@@ -79,7 +80,7 @@ export const POST: RequestHandler = async (event) => {
 				ip,
 				event.locals.sessionId
 			);
-			return json(result, { status: 201 });
+			return json(mapEvidenceResponseDto(event.locals.user, result), { status: 201 });
 		}
 
 		const body = await event.request.json();
@@ -114,7 +115,7 @@ export const POST: RequestHandler = async (event) => {
 			ip,
 			event.locals.sessionId
 		);
-		return json(result, { status: 201 });
+		return json(mapEvidenceResponseDto(event.locals.user, result), { status: 201 });
 	} catch (err) {
 		return toErrorResponse(err);
 	}

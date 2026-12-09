@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getSafeClientIp } from '$lib/server/http/clientIp';
+import { mapAssetListResponseDto } from '$lib/server/dto';
 import { createAsset, listAssets } from '$lib/server/services/assetService';
 import { createAssetSchema, listAssetsQuerySchema } from '$lib/shared/schemas/master';
 import { toErrorResponse } from '$lib/shared/errors';
@@ -18,7 +19,7 @@ export const GET: RequestHandler = async (event) => {
 		});
 
 		const result = await listAssets(event.locals.user, parsed);
-		return json(result);
+		return json(mapAssetListResponseDto(event.locals.user, result));
 	} catch (err) {
 		return toErrorResponse(err);
 	}

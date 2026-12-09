@@ -7,17 +7,17 @@
 		takenAtDevice: string;
 		uploadedAtDevice?: string | null;
 		receivedAtServer: string;
-		clockSkewSec: number | null;
+		clockSkewSec?: number | null;
 		rawClockSkewSec?: number | null;
 		offlineDelaySec?: number | null;
 		gpsAvailable: boolean;
-		latitude: number | null;
-		longitude: number | null;
-		accuracyM: number | null;
-		isMockLocation: boolean;
-		distanceToLocationM: number | null;
-		riskLevel: keyof typeof RiskLevelLabels;
-		riskReasons: string[] | null;
+		latitude?: number | null;
+		longitude?: number | null;
+		accuracyM?: number | null;
+		isMockLocation?: boolean;
+		distanceToLocationM?: number | null;
+		riskLevel?: keyof typeof RiskLevelLabels;
+		riskReasons?: string[] | null;
 		location: { id: string; name: string } | null;
 	}
 
@@ -264,13 +264,15 @@
 									{#if item.checkoutEvidence}
 										{@const ev = item.checkoutEvidence}
 										<div class="mt-1 space-y-0.5 text-slate-600">
-											<div>
-												Risiko:
-												<strong>{RiskLevelLabels[ev.riskLevel]}</strong>
-												{#if ev.riskReasons && ev.riskReasons.length > 0}
-													({ev.riskReasons.join(', ')})
-												{/if}
-											</div>
+											{#if ev.riskLevel}
+												<div>
+													Risiko:
+													<strong>{RiskLevelLabels[ev.riskLevel]}</strong>
+													{#if ev.riskReasons && ev.riskReasons.length > 0}
+														({ev.riskReasons.join(', ')})
+													{/if}
+												</div>
+											{/if}
 											{#if ev.riskReasons?.includes('OFFLINE_CAPTURE') || (ev.offlineDelaySec ?? 0) >= 60}
 												<div
 													class="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-900"
@@ -280,17 +282,19 @@
 													<strong>{formatOfflineQueueDuration(ev.offlineDelaySec)}</strong> sebelum terunggah.
 												</div>
 											{/if}
-											<div>
-												Selisih Jam Saat Unggah (Clock Skew): {ev.clockSkewSec ?? 0} detik · Selisih Mentah:
-												{ev.rawClockSkewSec ?? ev.clockSkewSec ?? 0} detik
-											</div>
+											{#if ev.clockSkewSec !== undefined}
+												<div>
+													Selisih Jam Saat Unggah (Clock Skew): {ev.clockSkewSec ?? 0} detik · Selisih Mentah:
+													{ev.rawClockSkewSec ?? ev.clockSkewSec ?? 0} detik
+												</div>
+											{/if}
 											<div>
 												Lokasi:
-												{ev.location?.name ?? 'Koordinat GPS'}
-												{#if ev.gpsAvailable && ev.latitude !== null && ev.longitude !== null}
+												{ev.location?.name ?? (ev.gpsAvailable ? 'Tercatat GPS' : 'Tidak tersedia')}
+												{#if ev.gpsAvailable && typeof ev.latitude === 'number' && typeof ev.longitude === 'number'}
 													({ev.latitude.toFixed(5)}, {ev.longitude.toFixed(5)} ±{ev.accuracyM ??
 														0}m)
-												{:else}
+												{:else if !ev.gpsAvailable}
 													(GPS tidak tersedia)
 												{/if}
 											</div>
@@ -313,12 +317,14 @@
 									{#if item.returnEvidence}
 										{@const rev = item.returnEvidence}
 										<div class="mt-1 space-y-0.5 text-slate-600">
-											<div>
-												Risiko: <strong>{RiskLevelLabels[rev.riskLevel]}</strong>
-												{#if rev.riskReasons && rev.riskReasons.length > 0}
-													({rev.riskReasons.join(', ')})
-												{/if}
-											</div>
+											{#if rev.riskLevel}
+												<div>
+													Risiko: <strong>{RiskLevelLabels[rev.riskLevel]}</strong>
+													{#if rev.riskReasons && rev.riskReasons.length > 0}
+														({rev.riskReasons.join(', ')})
+													{/if}
+												</div>
+											{/if}
 											{#if rev.riskReasons?.includes('OFFLINE_CAPTURE') || (rev.offlineDelaySec ?? 0) >= 60}
 												<div
 													class="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-900"
@@ -327,10 +333,12 @@
 													<strong>{formatOfflineQueueDuration(rev.offlineDelaySec)}</strong>.
 												</div>
 											{/if}
-											<div>
-												Selisih Jam Saat Unggah: {rev.clockSkewSec ?? 0} detik · Mentah:
-												{rev.rawClockSkewSec ?? rev.clockSkewSec ?? 0} detik
-											</div>
+											{#if rev.clockSkewSec !== undefined}
+												<div>
+													Selisih Jam Saat Unggah: {rev.clockSkewSec ?? 0} detik · Mentah:
+													{rev.rawClockSkewSec ?? rev.clockSkewSec ?? 0} detik
+												</div>
+											{/if}
 											{#if item.returnSignedUrl}
 												<a
 													href={item.returnSignedUrl}

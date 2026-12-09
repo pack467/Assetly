@@ -13,6 +13,9 @@ if (typeof process.loadEnvFile === 'function') {
 
 const ISSUER = 'ITAM';
 
+/**
+ * @param {string} email
+ */
 function buildTotpSetup(email) {
 	const secret = new OTPAuth.Secret({ size: 20 });
 	const totp = new OTPAuth.TOTP({
@@ -31,6 +34,13 @@ function buildTotpSetup(email) {
 
 /**
  * Mendaftarkan mfaSecret TOTP untuk akun ADMIN yang belum memiliki TOTP (bootstrap aman sebelum/sesudah deploy #8).
+ *
+ * @param {{
+ *   prismaClient?: PrismaClient;
+ *   email?: string | null;
+ *   allMissing?: boolean;
+ *   force?: boolean;
+ * }} [options]
  */
 export async function enrollAdminTotp(options = {}) {
 	const db = options.prismaClient ?? new PrismaClient();
@@ -45,8 +55,8 @@ export async function enrollAdminTotp(options = {}) {
 
 	try {
 		const where = targetEmail
-			? { email: targetEmail, role: 'ADMIN' }
-			: { role: 'ADMIN', isActive: true, mfaSecret: null };
+			? { email: targetEmail, role: /** @type {const} */ ('ADMIN') }
+			: { role: /** @type {const} */ ('ADMIN'), isActive: true, mfaSecret: null };
 
 		const admins = await db.user.findMany({ where });
 		if (targetEmail && admins.length === 0) {

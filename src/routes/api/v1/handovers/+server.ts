@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getSafeClientIp } from '$lib/server/http/clientIp';
+import { mapHandoverListResponseDto, mapHandoverSingleResponseDto } from '$lib/server/dto';
 import { createHandover, listHandovers } from '$lib/server/services/handoverService';
 import { createHandoverSchema, listHandoversQuerySchema } from '$lib/shared/schemas/handoverShift';
 import { toErrorResponse } from '$lib/shared/errors';
@@ -21,7 +22,7 @@ export const GET: RequestHandler = async (event) => {
 			loanId: parsed.loanId,
 			unconfirmedOnly: parsed.unconfirmedOnly === 'true'
 		});
-		return json(result);
+		return json(mapHandoverListResponseDto(event.locals.user, result));
 	} catch (err) {
 		return toErrorResponse(err);
 	}
@@ -33,7 +34,7 @@ export const POST: RequestHandler = async (event) => {
 		const parsed = createHandoverSchema.parse(body);
 		const ip = getSafeClientIp(event);
 		const result = await createHandover(event.locals.user, parsed, ip);
-		return json(result, { status: 201 });
+		return json(mapHandoverSingleResponseDto(event.locals.user, result), { status: 201 });
 	} catch (err) {
 		return toErrorResponse(err);
 	}

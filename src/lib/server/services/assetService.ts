@@ -7,6 +7,7 @@ import { lockGlobalGuard, lockLoan, trackAssetRowLockInTest } from '$lib/server/
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { isValidAssetStatusTransition } from '$lib/shared/enums';
 import { AppError } from '$lib/shared/errors';
+import { sha256Hex } from '$lib/shared/sha256';
 import { supersedePendingHandoversForLoan } from './handoverService';
 import type { z } from 'zod';
 import type {
@@ -183,6 +184,7 @@ export async function listAssets(
 
 export async function getAssetDetail(actor: PolicyUser | null | undefined, id: string) {
 	assertCan(actor, 'asset:read');
+	const isAdmin = actor.role === 'ADMIN';
 
 	const asset = await prisma.asset.findUnique({
 		where: { id },
@@ -190,19 +192,33 @@ export async function getAssetDetail(actor: PolicyUser | null | undefined, id: s
 			category: true,
 			homeLocation: true,
 			accessories: true,
-			loanItems: {
-				orderBy: { loan: { createdAt: 'desc' } },
-				take: 10,
-				include: {
-					loan: {
+			loanItems: isAdmin
+				? {
+						orderBy: { loan: { createdAt: 'desc' } },
+						take: 10,
 						include: {
-							borrower: {
-								select: { id: true, name: true, email: true }
+							loan: {
+								include: {
+									borrower: {
+										select: { id: true, name: true, email: true }
+									}
+								}
 							}
 						}
 					}
-				}
-			}
+				: {
+						where: { returnedAt: null },
+						take: 1,
+						include: {
+							loan: {
+								include: {
+									borrower: {
+										select: { id: true, name: true }
+									}
+								}
+							}
+						}
+					}
 		}
 	});
 
@@ -211,13 +227,21 @@ export async function getAssetDetail(actor: PolicyUser | null | undefined, id: s
 	}
 
 	const activeLoanItem = asset.loanItems.find((li) => li.returnedAt === null) ?? null;
-	const qrSvg = await generateQrSvg(asset.qrToken);
+	const qrTokenHash = sha256Hex(asset.qrToken);
+	const { qrToken: rawQrToken, loanItems: fullLoanItems, ...safeAsset } = asset;
 
 	return {
 		asset: {
-			...asset,
+			...safeAsset,
+			qrTokenHash,
 			currentHolder: activeLoanItem?.loan.borrower.name ?? null,
-			qrSvg
+			...(isAdmin
+				? {
+						qrToken: rawQrToken,
+						qrSvg: await generateQrSvg(rawQrToken),
+						loanItems: fullLoanItems
+					}
+				: {})
 		},
 		allowedActions: computeAllowedActionsForAsset(
 			actor,
@@ -285,12 +309,18 @@ export async function getAssetScanInfo(
 	}
 
 	const activeLoanItem = asset.loanItems[0] ?? null;
+	const canSeeActiveLoanItem =
+		actor.role === 'ADMIN' ||
+		actor.role === 'OFFICER' ||
+		activeLoanItem?.loan.borrowerId === actor.id;
 
 	// Format respons Bagian 11.3 PROJECT_SPEC.md
 	return {
 		asset: {
 			id: asset.id,
 			code: asset.code,
+			...(actor.role === 'ADMIN' ? { qrToken: asset.qrToken } : {}),
+			qrTokenHash: sha256Hex(asset.qrToken),
 			name: asset.name,
 			status: asset.status,
 			photoUrl: asset.photoUrl,
@@ -316,16 +346,17 @@ export async function getAssetScanInfo(
 		),
 		currentHolder: activeLoanItem?.loan.borrower.name ?? null,
 		requiresApproval: asset.category.requiresApproval,
-		activeLoanItem: activeLoanItem
-			? {
-					id: activeLoanItem.id,
-					loanId: activeLoanItem.loanId,
-					borrowerId: activeLoanItem.loan.borrowerId,
-					purpose: activeLoanItem.loan.purpose,
-					expectedReturnAt: activeLoanItem.loan.expectedReturnAt,
-					accessoryChecks: activeLoanItem.accessoryChecks
-				}
-			: null
+		activeLoanItem:
+			activeLoanItem && canSeeActiveLoanItem
+				? {
+						id: activeLoanItem.id,
+						loanId: activeLoanItem.loanId,
+						borrowerId: activeLoanItem.loan.borrowerId,
+						purpose: activeLoanItem.loan.purpose,
+						expectedReturnAt: activeLoanItem.loan.expectedReturnAt,
+						accessoryChecks: activeLoanItem.accessoryChecks
+					}
+				: null
 	};
 }
 

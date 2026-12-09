@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getSafeClientIp } from '$lib/server/http/clientIp';
+import { mapHandoverSingleResponseDto } from '$lib/server/dto';
 import { confirmHandover } from '$lib/server/services/handoverService';
 import { confirmHandoverSchema } from '$lib/shared/schemas/handoverShift';
 import { toErrorResponse } from '$lib/shared/errors';
@@ -16,7 +17,7 @@ export const POST: RequestHandler = async (event) => {
 		const parsed = confirmHandoverSchema.parse(body);
 		const ip = getSafeClientIp(event);
 		const result = await confirmHandover(event.locals.user, event.params.id, parsed, ip);
-		return json(result);
+		return json(mapHandoverSingleResponseDto(event.locals.user, result));
 	} catch (err) {
 		return toErrorResponse(err);
 	}

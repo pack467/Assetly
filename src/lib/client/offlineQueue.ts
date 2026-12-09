@@ -17,6 +17,7 @@ import {
 	clearMobileSessionStorageCaches,
 	resolveCurrentOfflineUserId
 } from '$lib/client/tokenStorage';
+import { sha256Hex } from '$lib/shared/sha256';
 
 export type OfflineOpType =
 	| 'LOAN_CREATE'
@@ -452,6 +453,7 @@ export interface CachedAssetSummary {
 	id: string;
 	code: string;
 	qrToken?: string | null;
+	qrTokenHash?: string | null;
 	name: string;
 	status: string;
 	serialNumber: string | null;
@@ -474,6 +476,7 @@ export interface CachedAssetScanPayload {
 		id: string;
 		code: string;
 		qrToken?: string | null;
+		qrTokenHash?: string | null;
 		name: string;
 		status: string;
 		serialNumber: string | null;
@@ -578,6 +581,7 @@ function buildDisplayScanPayloadFromSummary(item: CachedAssetSummary): CachedAss
 			id: item.id,
 			code: item.code,
 			qrToken: item.qrToken ?? null,
+			qrTokenHash: item.qrTokenHash ?? (item.qrToken ? sha256Hex(item.qrToken) : null),
 			name: item.name,
 			status: item.status,
 			serialNumber: item.serialNumber ?? null,
@@ -599,12 +603,14 @@ function buildDisplayScanPayloadFromSummary(item: CachedAssetSummary): CachedAss
 }
 
 /**
- * Mencari barang di cache lokal berdasarkan kode barang (AST-XXXX), qrToken, atau nomor seri.
+ * Mencari barang di cache lokal berdasarkan kode barang (AST-XXXX), qrToken/qrTokenHash (SHA-256), atau nomor seri.
+ * Tetap sinkron dan kompatibel mundur dengan cache lama yang masih menyimpan qrToken mentah (#9).
  */
 export function findCachedAssetByCodeOrQr(rawQuery: string): CachedAssetScanPayload | null {
 	const q = (rawQuery ?? '').trim();
 	if (!q) return null;
 	const upper = q.toUpperCase();
+	const queryHash = sha256Hex(q);
 
 	const scanMap =
 		readSessionJson<Record<string, CachedAssetScanPayload>>(ASSET_SCAN_MAP_CACHE_KEY) ??
@@ -619,11 +625,12 @@ export function findCachedAssetByCodeOrQr(rawQuery: string): CachedAssetScanPayl
 		return legacyPerCode;
 	}
 
-	// Cari di scanMap berdasarkan qrToken atau serialNumber
+	// Cari di scanMap berdasarkan qrToken, qrTokenHash, atau serialNumber
 	for (const entry of Object.values(scanMap)) {
 		if (
 			entry.asset.code.toUpperCase() === upper ||
 			(entry.asset.qrToken && entry.asset.qrToken === q) ||
+			(entry.asset.qrTokenHash && entry.asset.qrTokenHash.toLowerCase() === queryHash) ||
 			(entry.asset.serialNumber && entry.asset.serialNumber.toUpperCase() === upper)
 		) {
 			return JSON.parse(JSON.stringify(entry)) as CachedAssetScanPayload;
@@ -636,6 +643,7 @@ export function findCachedAssetByCodeOrQr(rawQuery: string): CachedAssetScanPayl
 		(item) =>
 			item.code.toUpperCase() === upper ||
 			(item.qrToken && item.qrToken === q) ||
+			(item.qrTokenHash && item.qrTokenHash.toLowerCase() === queryHash) ||
 			(item.serialNumber && item.serialNumber.toUpperCase() === upper)
 	);
 

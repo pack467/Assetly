@@ -1,7 +1,29 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as OTPAuth from 'otpauth';
 import { prisma } from '../src/lib/server/db';
+import type { PolicyUser } from '../src/lib/server/policy';
+import { sha256Hex } from '../src/lib/shared/sha256';
+import {
+	clearCachedAssets,
+	findCachedAssetByCodeOrQr,
+	saveCachedAssetScanPayload,
+	saveCachedAssetsList
+} from '../src/lib/client/offlineQueue';
+import { GET as getAssetsHandler } from '../src/routes/api/v1/assets/+server';
+import { GET as getAssetByIdHandler } from '../src/routes/api/v1/assets/[id]/+server';
+import { GET as getAssetByCodeHandler } from '../src/routes/api/v1/assets/by-code/[code]/+server';
+import { GET as getAssetByQrHandler } from '../src/routes/api/v1/assets/by-qr/[qrToken]/+server';
+import { POST as postEvidenceHandler } from '../src/routes/api/v1/evidence/+server';
+import { GET as getEvidenceByIdHandler } from '../src/routes/api/v1/evidence/[id]/+server';
+import { GET as getLoansHandler, POST as postLoanHandler } from '../src/routes/api/v1/loans/+server';
+import { GET as getLoanByIdHandler } from '../src/routes/api/v1/loans/[id]/+server';
+import { POST as returnLoanItemHandler } from '../src/routes/api/v1/loan-items/[id]/return/+server';
+import {
+	GET as getHandoversHandler,
+	POST as postHandoverHandler
+} from '../src/routes/api/v1/handovers/+server';
+import { POST as confirmHandoverHandler } from '../src/routes/api/v1/handovers/[id]/confirm/+server';
 import { hashPassword } from '../src/lib/server/auth/password';
 import { generateTotpSecret } from '../src/lib/server/auth/totp';
 import {
@@ -21,7 +43,6 @@ import { ACCESSTOKEN_COOKIE, REFRESHTOKEN_COOKIE } from '../src/lib/server/auth/
 import { updateUser } from '../src/lib/server/services/userService';
 import { PATCH as patchUserHandler } from '../src/routes/api/v1/users/[id]/+server';
 import { POST as logoutPostHandler } from '../src/routes/api/v1/auth/logout/+server';
-// @ts-expect-error modul skrip CLI ESM tanpa file deklarasi .d.ts
 import { enrollAdminTotp } from '../scripts/enroll-admin-totp.mjs';
 
 function makeTotpCode(secretBase32: string, timestampMs = Date.now()): string {
@@ -575,6 +596,526 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 					ip: stuffingIp
 				})
 			).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+		});
+	});
+
+	describe('5. Mapper DTO Terpusat Berbasis Peran (BORROWER, OFFICER, ADMIN) & Scan QR Offline via qrTokenHash (#9)', () => {
+		const VALID_JPEG = Buffer.from([
+			0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00,
+			0x48, 0x00, 0x48, 0x00, 0x00, 0xff, 0xd9
+		]);
+
+		const SENSITIVE_EVIDENCE_KEYS = [
+			'riskLevel',
+			'riskReasons',
+			'clockSkewSec',
+			'rawClockSkewSec',
+			'offlineDelaySec',
+			'latitude',
+			'longitude',
+			'accuracyM',
+			'distanceToLocationM',
+			'isMockLocation',
+			'imageKey'
+		] as const;
+
+		function expectEvidenceRedactedForNonAdmin(ev: Record<string, unknown>) {
+			expect(ev.id).toBeTruthy();
+			for (const key of SENSITIVE_EVIDENCE_KEYS) {
+				expect(ev).not.toHaveProperty(key);
+			}
+		}
+
+		function expectEvidenceFullForAdmin(ev: Record<string, unknown>) {
+			expect(ev).toHaveProperty('riskLevel');
+			expect(ev).toHaveProperty('riskReasons');
+			expect(ev).toHaveProperty('clockSkewSec');
+			expect(ev).toHaveProperty('latitude');
+			expect(ev).toHaveProperty('longitude');
+		}
+
+		it('menyembunyikan qrToken, qrSvg, dan riwayat peminjam lain dari BORROWER & OFFICER pada endpoint aset namun tetap mendukung scan QR offline via qrTokenHash SHA-256', async () => {
+			// Verifikasi kesesuaian sha256Hex murni dengan node:crypto
+			for (const sample of ['', 'abc', 'qr-token-rahasia-144bit-xyz_987']) {
+				expect(sha256Hex(sample)).toBe(createHash('sha256').update(sample).digest('hex'));
+			}
+
+			const suffix = randomUUID().slice(0, 8);
+			const [uAdmin, uOfficer, uBor1, uBor2] = await Promise.all([
+				prisma.user.create({
+					data: {
+						name: `Admin DTO ${suffix}`,
+						email: `dto-adm-${suffix}@itam.local`,
+						passwordHash,
+						role: 'ADMIN',
+						isActive: true,
+						mfaSecret: generateTotpSecret(`dto-adm-${suffix}@itam.local`).secret
+					}
+				}),
+				prisma.user.create({
+					data: {
+						name: `Officer DTO ${suffix}`,
+						email: `dto-off-${suffix}@itam.local`,
+						passwordHash,
+						role: 'OFFICER',
+						isActive: true
+					}
+				}),
+				prisma.user.create({
+					data: {
+						name: `Borrower1 DTO ${suffix}`,
+						email: `dto-b1-${suffix}@itam.local`,
+						passwordHash,
+						role: 'BORROWER',
+						isActive: true
+					}
+				}),
+				prisma.user.create({
+					data: {
+						name: `Borrower2 DTO ${suffix}`,
+						email: `dto-b2-${suffix}@itam.local`,
+						passwordHash,
+						role: 'BORROWER',
+						isActive: true
+					}
+				})
+			]);
+
+			const adminActor: PolicyUser = { id: uAdmin.id, role: 'ADMIN', isActive: true };
+			const officerActor: PolicyUser = { id: uOfficer.id, role: 'OFFICER', isActive: true };
+			const bor1Actor: PolicyUser = { id: uBor1.id, role: 'BORROWER', isActive: true };
+			const bor2Actor: PolicyUser = { id: uBor2.id, role: 'BORROWER', isActive: true };
+
+			const cat = await prisma.category.create({
+				data: { name: `Kategori DTO ${suffix}`, requiresApproval: false }
+			});
+			const secretQrToken = `qr-secret-dto-${randomUUID()}`;
+			const asset = await prisma.asset.create({
+				data: {
+					code: `AST-DTO-${suffix.toUpperCase()}`,
+					qrToken: secretQrToken,
+					name: 'MacBook Pro Uji Redaksi DTO #9',
+					categoryId: cat.id,
+					status: 'BORROWED'
+				}
+			});
+
+			// Buat 1 riwayat pinjaman masa lalu oleh Borrower 1 (COMPLETED) dan 1 pinjaman aktif oleh Borrower 1 (ACTIVE)
+			const pastLoan = await prisma.loan.create({
+				data: {
+					borrowerId: uBor1.id,
+					createdById: uBor1.id,
+					purpose: 'Riwayat Rahasia Masa Lalu Borrower 1',
+					expectedReturnAt: new Date(Date.now() - 86400_000),
+					status: 'COMPLETED',
+					completedAt: new Date(Date.now() - 43200_000),
+					items: {
+						create: [{ assetId: asset.id, returnedAt: new Date(Date.now() - 43200_000), returnCondition: 'NORMAL' }]
+					}
+				}
+			});
+			expect(pastLoan.id).toBeTruthy();
+
+			const activeLoan = await prisma.loan.create({
+				data: {
+					borrowerId: uBor1.id,
+					createdById: uBor1.id,
+					purpose: 'Keperluan Internal Aktif Borrower 1',
+					expectedReturnAt: new Date(Date.now() + 86400_000),
+					status: 'ACTIVE',
+					items: {
+						create: [{ assetId: asset.id, returnedAt: null }]
+					}
+				}
+			});
+
+			try {
+				// 1. GET /api/v1/assets per peran (BORROWER, OFFICER, ADMIN)
+				for (const nonAdmin of [bor2Actor, officerActor]) {
+					const listRes = await getAssetsHandler({
+						url: new URL(`http://localhost/api/v1/assets?search=${encodeURIComponent(asset.code)}`),
+						locals: { requestId: 'req-list-dto', user: nonAdmin, sessionId: 'sid' }
+					} as never);
+					expect(listRes.status).toBe(200);
+					const listBody = await listRes.json();
+					const found = listBody.items.find((i: { id: string }) => i.id === asset.id);
+					expect(found).toBeDefined();
+					expect(found).not.toHaveProperty('qrToken');
+					expect(found.qrTokenHash).toBe(sha256Hex(secretQrToken));
+
+					// Pastikan hasil cache tanpa qrToken tetap dapat dicari secara offline saat kamera memindai QR asli!
+					clearCachedAssets();
+					saveCachedAssetsList([found]);
+					const offlineHit = findCachedAssetByCodeOrQr(secretQrToken);
+					expect(offlineHit).not.toBeNull();
+					expect(offlineHit?.asset.code).toBe(asset.code);
+					expect(offlineHit?.asset.qrToken ?? null).toBeNull();
+				}
+
+				const adminListRes = await getAssetsHandler({
+					url: new URL(`http://localhost/api/v1/assets?search=${encodeURIComponent(asset.code)}`),
+					locals: { requestId: 'req-list-adm', user: adminActor, sessionId: 'sid' }
+				} as never);
+				const adminListBody = await adminListRes.json();
+				const adminFound = adminListBody.items.find((i: { id: string }) => i.id === asset.id);
+				expect(adminFound.qrToken).toBe(secretQrToken);
+				expect(adminFound.qrTokenHash).toBe(sha256Hex(secretQrToken));
+
+				// 2. GET /api/v1/assets/:id per peran (BORROWER, OFFICER, ADMIN)
+				for (const nonAdmin of [bor2Actor, officerActor]) {
+					const detailRes = await getAssetByIdHandler({
+						params: { id: asset.id },
+						locals: { requestId: 'req-det-dto', user: nonAdmin, sessionId: 'sid' }
+					} as never);
+					expect(detailRes.status).toBe(200);
+					const detailBody = await detailRes.json();
+					expect(detailBody.asset).not.toHaveProperty('qrToken');
+					expect(detailBody.asset).not.toHaveProperty('qrSvg');
+					expect(detailBody.asset).not.toHaveProperty('loanItems');
+					expect(JSON.stringify(detailBody)).not.toContain('Riwayat Rahasia Masa Lalu Borrower 1');
+					expect(JSON.stringify(detailBody)).not.toContain(uBor1.email);
+				}
+
+				const adminDetailRes = await getAssetByIdHandler({
+					params: { id: asset.id },
+					locals: { requestId: 'req-det-adm', user: adminActor, sessionId: 'sid' }
+				} as never);
+				const adminDetailBody = await adminDetailRes.json();
+				expect(adminDetailBody.asset.qrToken).toBe(secretQrToken);
+				expect(adminDetailBody.asset.qrSvg).toContain('<svg');
+				expect(adminDetailBody.asset.loanItems.length).toBeGreaterThanOrEqual(2);
+
+				// 3. GET /api/v1/assets/by-code/:code untuk BORROWER lain (bukan pemegang) tidak membocorkan detail activeLoanItem peminjam aktif
+				const scanOtherBorRes = await getAssetByCodeHandler({
+					params: { code: asset.code },
+					locals: { requestId: 'req-scan-other', user: bor2Actor, sessionId: 'sid' }
+				} as never);
+				const scanOtherBorBody = await scanOtherBorRes.json();
+				expect(scanOtherBorBody.currentHolder).toBe(uBor1.name);
+				expect(scanOtherBorBody.activeLoanItem).toBeNull();
+				expect(JSON.stringify(scanOtherBorBody)).not.toContain('Keperluan Internal Aktif Borrower 1');
+
+				// Pemegang sendiri (bor1Actor) & petugas (officerActor) tetap menerima activeLoanItem untuk keperluan pengembalian
+				for (const authorizedReturner of [bor1Actor, officerActor]) {
+					const scanAuthRes = await getAssetByCodeHandler({
+						params: { code: asset.code },
+						locals: { requestId: 'req-scan-auth', user: authorizedReturner, sessionId: 'sid' }
+					} as never);
+					const scanAuthBody = await scanAuthRes.json();
+					expect(scanAuthBody.asset).not.toHaveProperty('qrToken');
+					expect(scanAuthBody.asset.qrTokenHash).toBe(sha256Hex(secretQrToken));
+					expect(scanAuthBody.activeLoanItem?.loanId).toBe(activeLoan.id);
+
+					// Verifikasi GET /api/v1/assets/by-qr/:qrToken + cache scanMap offline via qrTokenHash
+					const scanQrRes = await getAssetByQrHandler({
+						params: { qrToken: secretQrToken },
+						locals: { requestId: 'req-scan-qr', user: authorizedReturner, sessionId: 'sid' }
+					} as never);
+					expect(scanQrRes.status).toBe(200);
+					const scanQrBody = await scanQrRes.json();
+					expect(scanQrBody.asset).not.toHaveProperty('qrToken');
+					expect(scanQrBody.asset.qrTokenHash).toBe(sha256Hex(secretQrToken));
+
+					clearCachedAssets();
+					saveCachedAssetScanPayload(scanQrBody);
+					const scanMapOfflineHit = findCachedAssetByCodeOrQr(secretQrToken);
+					expect(scanMapOfflineHit).not.toBeNull();
+					expect(scanMapOfflineHit?.asset.code).toBe(asset.code);
+					expect(scanMapOfflineHit?.activeLoanItem?.loanId).toBe(activeLoan.id);
+				}
+
+				const scanAdminQrRes = await getAssetByQrHandler({
+					params: { qrToken: secretQrToken },
+					locals: { requestId: 'req-scan-qr-adm', user: adminActor, sessionId: 'sid' }
+				} as never);
+				const scanAdminQrBody = await scanAdminQrRes.json();
+				expect(scanAdminQrBody.asset.qrToken).toBe(secretQrToken);
+				expect(scanAdminQrBody.asset.qrTokenHash).toBe(sha256Hex(secretQrToken));
+			} finally {
+				await prisma.loanItem.updateMany({
+					where: { loanId: activeLoan.id },
+					data: { returnedAt: new Date(), returnCondition: 'NORMAL' }
+				});
+				await prisma.loan.update({
+					where: { id: activeLoan.id },
+					data: { status: 'COMPLETED', completedAt: new Date() }
+				});
+				await prisma.asset.update({
+					where: { id: asset.id },
+					data: { status: 'AVAILABLE' }
+				});
+			}
+		});
+
+		it('menyembunyikan riskLevel, riskReasons, clockSkewSec, GPS presisi, dan imageKey dari BORROWER & OFFICER namun menampilkannya penuh untuk ADMIN di seluruh endpoint evidence, loans, return, dan handovers', async () => {
+			const suffix = randomUUID().slice(0, 8);
+			const [uAdmin, uOfficer, uBorrower, uReceiver] = await Promise.all([
+				prisma.user.create({
+					data: {
+						name: `Admin EvDTO ${suffix}`,
+						email: `ev-adm-${suffix}@itam.local`,
+						passwordHash,
+						role: 'ADMIN',
+						isActive: true,
+						mfaSecret: generateTotpSecret(`ev-adm-${suffix}@itam.local`).secret
+					}
+				}),
+				prisma.user.create({
+					data: {
+						name: `Officer EvDTO ${suffix}`,
+						email: `ev-off-${suffix}@itam.local`,
+						passwordHash,
+						role: 'OFFICER',
+						isActive: true
+					}
+				}),
+				prisma.user.create({
+					data: {
+						name: `Borrower EvDTO ${suffix}`,
+						email: `ev-bor-${suffix}@itam.local`,
+						passwordHash,
+						role: 'BORROWER',
+						isActive: true
+					}
+				}),
+				prisma.user.create({
+					data: {
+						name: `Receiver EvDTO ${suffix}`,
+						email: `ev-rec-${suffix}@itam.local`,
+						passwordHash,
+						role: 'BORROWER',
+						isActive: true
+					}
+				})
+			]);
+
+			const adminActor: PolicyUser = { id: uAdmin.id, role: 'ADMIN', isActive: true };
+			const officerActor: PolicyUser = { id: uOfficer.id, role: 'OFFICER', isActive: true };
+			const borrowerActor: PolicyUser = { id: uBorrower.id, role: 'BORROWER', isActive: true };
+			const receiverActor: PolicyUser = { id: uReceiver.id, role: 'BORROWER', isActive: true };
+
+			const [cat, loc] = await Promise.all([
+				prisma.category.create({
+					data: { name: `Kat EvDTO ${suffix}`, requiresApproval: false }
+				}),
+				prisma.location.create({
+					data: {
+						name: `Lok EvDTO ${suffix}`,
+						latitude: -6.2,
+						longitude: 106.8166,
+						radiusM: 100,
+						isActive: true
+					}
+				})
+			]);
+
+			const asset = await prisma.asset.create({
+				data: {
+					code: `AST-EVD-${suffix.toUpperCase()}`,
+					qrToken: `qr-evd-${randomUUID()}`,
+					name: 'Kamera Sony Uji Redaksi Evidence #9',
+					categoryId: cat.id,
+					homeLocationId: loc.id,
+					status: 'AVAILABLE'
+				}
+			});
+
+			async function uploadViaHttp(
+				actor: PolicyUser,
+				purpose: 'CHECKOUT' | 'RETURN' | 'HANDOVER'
+			) {
+				const res = await postEvidenceHandler({
+					request: new Request('http://localhost/api/v1/evidence', {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({
+							purpose,
+							captureSource: 'CAMERA',
+							takenAtDevice: new Date().toISOString(),
+							gpsAvailable: true,
+							latitude: -6.20012,
+							longitude: 106.81671,
+							accuracyM: 9.5,
+							isMockLocation: false,
+							locationId: loc.id,
+							imageBase64: VALID_JPEG.toString('base64')
+						})
+					}),
+					locals: { requestId: 'req-ev-post', user: actor, sessionId: null },
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+				expect(res.status).toBe(201);
+				return res.json();
+			}
+
+			// 1. POST /api/v1/evidence (BORROWER, OFFICER, ADMIN)
+			const borCheckoutEvBody = await uploadViaHttp(borrowerActor, 'CHECKOUT');
+			expectEvidenceRedactedForNonAdmin(borCheckoutEvBody.evidence);
+
+			const offHandoverEvBody = await uploadViaHttp(officerActor, 'HANDOVER');
+			expectEvidenceRedactedForNonAdmin(offHandoverEvBody.evidence);
+
+			const admEvBody = await uploadViaHttp(adminActor, 'CHECKOUT');
+			expectEvidenceFullForAdmin(admEvBody.evidence);
+
+			// 2. GET /api/v1/evidence/:id (BORROWER pemilik, BORROWER lain -> 403, OFFICER, ADMIN)
+			const getEvBorOwn = await getEvidenceByIdHandler({
+				params: { id: borCheckoutEvBody.evidence.id },
+				locals: { requestId: 'req-ev-b1', user: borrowerActor, sessionId: 'sid' }
+			} as never);
+			expect(getEvBorOwn.status).toBe(200);
+			expectEvidenceRedactedForNonAdmin((await getEvBorOwn.json()).evidence);
+
+			const getEvBorOther = await getEvidenceByIdHandler({
+				params: { id: borCheckoutEvBody.evidence.id },
+				locals: { requestId: 'req-ev-b2', user: receiverActor, sessionId: 'sid' }
+			} as never);
+			expect(getEvBorOther.status).toBe(403);
+
+			const getEvOff = await getEvidenceByIdHandler({
+				params: { id: borCheckoutEvBody.evidence.id },
+				locals: { requestId: 'req-ev-off', user: officerActor, sessionId: 'sid' }
+			} as never);
+			expect(getEvOff.status).toBe(200);
+			expectEvidenceRedactedForNonAdmin((await getEvOff.json()).evidence);
+
+			const getEvAdm = await getEvidenceByIdHandler({
+				params: { id: borCheckoutEvBody.evidence.id },
+				locals: { requestId: 'req-ev-adm', user: adminActor, sessionId: 'sid' }
+			} as never);
+			expect(getEvAdm.status).toBe(200);
+			expectEvidenceFullForAdmin((await getEvAdm.json()).evidence);
+
+			// 3. POST /api/v1/loans (dibuat oleh OFFICER untuk BORROWER agar ketiga peran memiliki akses baca sah)
+			const offCheckoutForBor = await uploadViaHttp(officerActor, 'CHECKOUT');
+			const createLoanRes = await postLoanHandler({
+				request: new Request('http://localhost/api/v1/loans', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						borrowerId: uBorrower.id,
+						assetId: asset.id,
+						evidenceId: offCheckoutForBor.evidence.id,
+						purpose: 'Uji Redaksi Loan Lintas Peran #9',
+						expectedReturnAt: new Date(Date.now() + 86400_000).toISOString()
+					})
+				}),
+				locals: { requestId: 'req-loan-post', user: officerActor, sessionId: 'sid' },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(createLoanRes.status).toBe(201);
+			const createdLoanBody = await createLoanRes.json();
+			expect(createdLoanBody.loan.items[0].asset).not.toHaveProperty('qrToken');
+			expectEvidenceRedactedForNonAdmin(createdLoanBody.loan.items[0].checkoutEvidence);
+
+			const loanId = createdLoanBody.loan.id as string;
+			const loanItemId = createdLoanBody.loan.items[0].id as string;
+
+			// 4. GET /api/v1/loans & GET /api/v1/loans/:id untuk BORROWER, OFFICER, dan ADMIN
+			for (const nonAdmin of [borrowerActor, officerActor]) {
+				const listLoansRes = await getLoansHandler({
+					url: new URL('http://localhost/api/v1/loans'),
+					locals: { requestId: 'req-loans-list', user: nonAdmin, sessionId: 'sid' }
+				} as never);
+				const listLoansBody = await listLoansRes.json();
+				const targetLoan = listLoansBody.items.find((l: { id: string }) => l.id === loanId);
+				expect(targetLoan).toBeDefined();
+				expect(targetLoan.items[0].asset).not.toHaveProperty('qrToken');
+				expectEvidenceRedactedForNonAdmin(targetLoan.items[0].checkoutEvidence);
+
+				const detailLoanRes = await getLoanByIdHandler({
+					params: { id: loanId },
+					locals: { requestId: 'req-loan-det', user: nonAdmin, sessionId: 'sid' }
+				} as never);
+				expect(detailLoanRes.status).toBe(200);
+				const detailLoanBody = await detailLoanRes.json();
+				expect(detailLoanBody.loan.items[0].asset).not.toHaveProperty('qrToken');
+				expectEvidenceRedactedForNonAdmin(detailLoanBody.loan.items[0].checkoutEvidence);
+			}
+
+			// BORROWER lain yang tidak terkait ditolak 403 pada GET /api/v1/loans/:id
+			const otherBorLoanRes = await getLoanByIdHandler({
+				params: { id: loanId },
+				locals: { requestId: 'req-loan-other', user: receiverActor, sessionId: 'sid' }
+			} as never);
+			expect(otherBorLoanRes.status).toBe(403);
+
+			const admLoanDetRes = await getLoanByIdHandler({
+				params: { id: loanId },
+				locals: { requestId: 'req-loan-adm', user: adminActor, sessionId: 'sid' }
+			} as never);
+			const admLoanDetBody = await admLoanDetRes.json();
+			expect(admLoanDetBody.loan.items[0].asset.qrToken).toBe(asset.qrToken);
+			expectEvidenceFullForAdmin(admLoanDetBody.loan.items[0].checkoutEvidence);
+
+			// 5. POST /api/v1/handovers, POST /api/v1/handovers/:id/confirm, & GET /api/v1/handovers per peran
+			const createHoRes = await postHandoverHandler({
+				request: new Request('http://localhost/api/v1/handovers', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						loanId,
+						giverId: uOfficer.id,
+						receiverId: uBorrower.id,
+						evidenceId: offHandoverEvBody.evidence.id,
+						autoConfirmGiver: true
+					})
+				}),
+				locals: { requestId: 'req-ho-post', user: officerActor, sessionId: 'sid' },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(createHoRes.status).toBe(201);
+			const createdHoBody = await createHoRes.json();
+			expectEvidenceRedactedForNonAdmin(createdHoBody.handover.evidence);
+
+			const confirmHoRes = await confirmHandoverHandler({
+				params: { id: createdHoBody.handover.id },
+				request: new Request(
+					`http://localhost/api/v1/handovers/${createdHoBody.handover.id}/confirm`,
+					{ method: 'POST' }
+				),
+				locals: { requestId: 'req-ho-conf', user: borrowerActor, sessionId: 'sid' },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(confirmHoRes.status).toBe(200);
+			expectEvidenceRedactedForNonAdmin((await confirmHoRes.json()).handover.evidence);
+
+			for (const nonAdmin of [borrowerActor, officerActor]) {
+				const listHoRes = await getHandoversHandler({
+					url: new URL(`http://localhost/api/v1/handovers?loanId=${loanId}`),
+					locals: { requestId: 'req-ho-list', user: nonAdmin, sessionId: 'sid' }
+				} as never);
+				const listHoBody = await listHoRes.json();
+				expectEvidenceRedactedForNonAdmin(listHoBody.items[0].evidence);
+			}
+
+			const admListHoRes = await getHandoversHandler({
+				url: new URL(`http://localhost/api/v1/handovers?loanId=${loanId}`),
+				locals: { requestId: 'req-ho-adm', user: adminActor, sessionId: 'sid' }
+			} as never);
+			expectEvidenceFullForAdmin((await admListHoRes.json()).items[0].evidence);
+
+			// 6. POST /api/v1/loan-items/:id/return (BORROWER) -> tidak membocorkan qrToken maupun sinyal risiko Evidence
+			const borReturnEvBody = await uploadViaHttp(borrowerActor, 'RETURN');
+			const retRes = await returnLoanItemHandler({
+				params: { id: loanItemId },
+				request: new Request(`http://localhost/api/v1/loan-items/${loanItemId}/return`, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						returnCondition: 'NORMAL',
+						evidenceId: borReturnEvBody.evidence.id
+					})
+				}),
+				locals: { requestId: 'req-ret-dto', user: borrowerActor, sessionId: 'sid' },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(retRes.status).toBe(200);
+			const retBody = await retRes.json();
+			expect(retBody.asset).not.toHaveProperty('qrToken');
+			expect(retBody.loan.items[0].asset).not.toHaveProperty('qrToken');
+			expectEvidenceRedactedForNonAdmin(retBody.loan.items[0].checkoutEvidence);
+			expectEvidenceRedactedForNonAdmin(retBody.loan.items[0].returnEvidence);
 		});
 	});
 });
