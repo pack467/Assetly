@@ -100,7 +100,16 @@
 {:else if !currentUser || currentUser.role !== 'ADMIN'}
 	<div class="flex min-h-screen items-center justify-center bg-slate-100 p-4">
 		<div class="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-			<h1 class="text-xl font-bold text-slate-900">Login Web Admin ITAM</h1>
+			<div class="mb-4 flex items-center gap-3">
+				<img src="/brand/assetly-mark.png" alt="Logo Assetly" class="h-10 w-10 object-contain" />
+				<img src="/brand/assetly-wordmark.png" alt="Assetly" class="h-7 w-auto object-contain" />
+				<span
+					class="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700"
+				>
+					Web Admin
+				</span>
+			</div>
+			<h1 class="text-lg font-bold text-slate-900">Masuk ke Portal Admin</h1>
 			<p class="mt-1 text-sm text-slate-600">
 				Masuk menggunakan akun Admin dan kode verifikasi dua langkah (TOTP).
 			</p>
@@ -164,7 +173,19 @@
 		<header class="border-b border-slate-200 bg-white print:hidden">
 			<div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-3">
 				<div class="flex items-center gap-6">
-					<a href="/admin" class="text-lg font-bold text-slate-900">ITAM Admin</a>
+					<a href="/admin" class="flex items-center gap-2.5">
+						<img src="/brand/assetly-mark.png" alt="Logo Assetly" class="h-8 w-8 object-contain" />
+						<img
+							src="/brand/assetly-wordmark.png"
+							alt="Assetly"
+							class="h-5 w-auto object-contain"
+						/>
+						<span
+							class="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-slate-700"
+						>
+							Admin
+						</span>
+					</a>
 					<nav class="flex flex-wrap gap-1">
 						{#each navItems as item (item.href)}
 							{@const active =

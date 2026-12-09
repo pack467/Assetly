@@ -217,15 +217,23 @@
 
 {#if loadingAuth}
 	<div
-		class="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center bg-slate-50 p-6"
+		class="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center gap-3 bg-slate-50 p-6"
 	>
-		<div class="text-base font-medium text-slate-700">Memuat Aplikasi Lapangan ITAM...</div>
+		<img src="/icon-192.png" alt="Assetly" class="h-16 w-16 rounded-2xl shadow-sm" />
+		<div class="text-base font-medium text-slate-700">Memuat Assetly...</div>
 	</div>
 {:else if !currentUser}
 	<div class="mx-auto flex min-h-screen max-w-md flex-col justify-center bg-slate-100 p-5">
 		<div class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-			<div class="text-xs font-bold uppercase tracking-wider text-slate-500">Aplikasi Lapangan</div>
-			<h1 class="mt-1 text-2xl font-bold text-slate-900">Masuk ke ITAM</h1>
+			<div class="mb-3 flex items-center gap-3.5">
+				<img src="/icon-192.png" alt="Assetly Mobile" class="h-14 w-14 rounded-2xl shadow-xs" />
+				<div>
+					<div class="text-xs font-bold uppercase tracking-wider text-slate-500">
+						Aplikasi Lapangan
+					</div>
+					<h1 class="mt-0.5 text-2xl font-bold text-slate-900">Masuk ke Assetly</h1>
+				</div>
+			</div>
 			<p class="mt-1 text-sm text-slate-600">
 				Gunakan akun Peminjam atau Petugas untuk melakukan scan QR, peminjaman, dan pengembalian
 				barang.
@@ -308,7 +316,12 @@
 			<div class="flex items-center justify-between gap-2">
 				<div>
 					<div class="flex items-center gap-2">
-						<span class="text-base font-bold text-slate-900">ITAM Lapangan</span>
+						<img src="/brand/assetly-mark.png" alt="Logo Assetly" class="h-6 w-6 object-contain" />
+						<img
+							src="/brand/assetly-wordmark.png"
+							alt="Assetly"
+							class="h-4 w-auto object-contain"
+						/>
 						<span
 							class="rounded-full px-2 py-0.5 text-[11px] font-semibold {isOnline
 								? 'bg-emerald-100 text-emerald-800'
