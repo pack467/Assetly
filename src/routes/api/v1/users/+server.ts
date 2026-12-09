@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { getSafeClientIp } from '$lib/server/http/clientIp';
 import { createUser, listUsers } from '$lib/server/services/userService';
 import {
 	createUserSchema,
@@ -39,7 +40,7 @@ export const POST: RequestHandler = async (event) => {
 	try {
 		const body = await event.request.json();
 		const parsed = createUserSchema.parse(body);
-		const ip = event.getClientAddress?.() ?? undefined;
+		const ip = getSafeClientIp(event);
 		const result = await createUser(event.locals.user, parsed, ip);
 		return json(result, { status: 201 });
 	} catch (err) {

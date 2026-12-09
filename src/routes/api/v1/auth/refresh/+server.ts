@@ -2,8 +2,9 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { refreshSchema } from '$lib/shared/schemas/auth';
 import { refreshUserSession } from '$lib/server/auth/service';
-import { AppError, toErrorResponse } from '$lib/shared/errors';
 import { REFRESHTOKEN_COOKIE, setAuthCookies } from '$lib/server/auth/tokens';
+import { getSafeClientIp } from '$lib/server/http/clientIp';
+import { AppError, toErrorResponse } from '$lib/shared/errors';
 
 export const POST: RequestHandler = async (event) => {
 	try {
@@ -25,11 +26,11 @@ export const POST: RequestHandler = async (event) => {
 			throw new AppError('UNAUTHENTICATED', 'Refresh token tidak ditemukan.');
 		}
 
-		const ip = event.getClientAddress?.() ?? null;
+		const ip = getSafeClientIp(event);
 		const result = await refreshUserSession({
 			refreshToken: rawRefreshToken,
 			deviceInfo: parsed.deviceInfo ?? event.request.headers.get('user-agent') ?? undefined,
-			ip: ip ?? undefined
+			ip
 		});
 
 		setAuthCookies(event.cookies, result);

@@ -176,6 +176,10 @@ function isPrismaTransientConcurrencyError(err: unknown): boolean {
 
 export function toErrorResponse(err: unknown): Response {
 	if (err instanceof AppError) {
+		const headers: Record<string, string> = {};
+		if (err.code === 'RATE_LIMITED' && typeof err.details?.retryAfterSec === 'number') {
+			headers['Retry-After'] = String(Math.max(1, Math.ceil(err.details.retryAfterSec)));
+		}
 		return json(
 			{
 				error: {
@@ -184,7 +188,10 @@ export function toErrorResponse(err: unknown): Response {
 					...(err.details ? { details: err.details } : {})
 				}
 			},
-			{ status: err.status }
+			{
+				status: err.status,
+				...(Object.keys(headers).length > 0 ? { headers } : {})
+			}
 		);
 	}
 

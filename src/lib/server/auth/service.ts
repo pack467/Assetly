@@ -3,7 +3,11 @@ import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
 import { AppError } from '$lib/shared/errors';
 import { verifyPassword } from './password';
-import { assertLoginRateLimit, clearLoginRateLimit, recordFailedLoginAttempt } from './rateLimit';
+import {
+	assertLoginAllowed,
+	clearPairLoginFailures,
+	recordLoginFailure
+} from './rateLimit';
 import {
 	generateRefreshToken,
 	hashRefreshToken,
@@ -23,22 +27,22 @@ export interface LoginParams {
 
 export async function loginUser(params: LoginParams) {
 	const normalizedEmail = params.email.trim().toLowerCase();
-	const rateKey = `${normalizedEmail}:${params.ip ?? 'unknown'}`;
+	const normalizedIp = params.ip?.trim() || 'unknown';
 
-	assertLoginRateLimit(rateKey);
+	assertLoginAllowed({ email: normalizedEmail, ip: normalizedIp });
 
 	const user = await prisma.user.findUnique({
 		where: { email: normalizedEmail }
 	});
 
 	if (!user || !user.isActive) {
-		recordFailedLoginAttempt(rateKey);
+		recordLoginFailure({ email: normalizedEmail, ip: normalizedIp });
 		throw new AppError('UNAUTHENTICATED', 'Email atau password salah.');
 	}
 
 	const validPassword = await verifyPassword(user.passwordHash, params.password);
 	if (!validPassword) {
-		recordFailedLoginAttempt(rateKey);
+		recordLoginFailure({ email: normalizedEmail, ip: normalizedIp });
 		throw new AppError('UNAUTHENTICATED', 'Email atau password salah.');
 	}
 
@@ -61,18 +65,18 @@ export async function loginUser(params: LoginParams) {
 		}
 
 		if (!params.totpCode) {
-			recordFailedLoginAttempt(rateKey);
+			recordLoginFailure({ email: normalizedEmail, ip: normalizedIp });
 			throw new AppError('UNAUTHENTICATED', 'Kode verifikasi dua langkah (TOTP) tidak valid.');
 		}
 
 		const totpCheck = verifyTotpCodeWithStep(user.mfaSecret, params.totpCode);
 		if (!totpCheck.valid || totpCheck.matchedStep === null) {
-			recordFailedLoginAttempt(rateKey);
+			recordLoginFailure({ email: normalizedEmail, ip: normalizedIp });
 			throw new AppError('UNAUTHENTICATED', 'Kode verifikasi dua langkah (TOTP) tidak valid.');
 		}
 
 		if (user.lastTotpStep !== null && user.lastTotpStep >= totpCheck.matchedStep) {
-			recordFailedLoginAttempt(rateKey);
+			recordLoginFailure({ email: normalizedEmail, ip: normalizedIp });
 			throw new AppError(
 				'UNAUTHENTICATED',
 				'Kode verifikasi dua langkah (TOTP) sudah pernah digunakan. Silakan tunggu kode berikutnya.'
@@ -140,12 +144,12 @@ export async function loginUser(params: LoginParams) {
 		}, DEFAULT_TX_OPTIONS);
 	} catch (err) {
 		if (err instanceof AppError && err.code === 'UNAUTHENTICATED') {
-			recordFailedLoginAttempt(rateKey);
+			recordLoginFailure({ email: normalizedEmail, ip: normalizedIp });
 		}
 		throw err;
 	}
 
-	clearLoginRateLimit(rateKey);
+	clearPairLoginFailures({ email: normalizedEmail, ip: normalizedIp });
 
 	const accessToken = await signAccessToken({
 		sub: user.id,

@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { getSafeClientIp } from '$lib/server/http/clientIp';
 import { importAssetsFromCsv } from '$lib/server/services/assetService';
 import { assertCan } from '$lib/server/policy';
 import { csvImportSchema } from '$lib/shared/schemas/master';
@@ -30,7 +31,7 @@ export const POST: RequestHandler = async (event) => {
 	try {
 		const body = await event.request.json();
 		const parsed = csvImportSchema.parse(body);
-		const ip = event.getClientAddress?.() ?? undefined;
+		const ip = getSafeClientIp(event);
 		const result = await importAssetsFromCsv(event.locals.user, parsed, ip);
 		return json(result, { status: parsed.mode === 'commit' ? 201 : 200 });
 	} catch (err) {

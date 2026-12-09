@@ -10,6 +10,13 @@ import {
 	logoutUserSession,
 	resolveAuthenticatedSession
 } from '../src/lib/server/auth/service';
+import {
+	getRateLimitBucketCount,
+	recordFailedLoginAttempt,
+	sweepExpiredRateLimitBuckets
+} from '../src/lib/server/auth/rateLimit';
+import { getSafeClientIp } from '../src/lib/server/http/clientIp';
+import { toErrorResponse } from '../src/lib/shared/errors';
 import { ACCESSTOKEN_COOKIE, REFRESHTOKEN_COOKIE } from '../src/lib/server/auth/tokens';
 import { updateUser } from '../src/lib/server/services/userService';
 import { PATCH as patchUserHandler } from '../src/routes/api/v1/users/[id]/+server';
@@ -445,6 +452,129 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 					).rejects.toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
 				}
 			}
+		});
+	});
+
+	describe('4. Hardening Rate Limiter (Batas Map 10.000, Sweep 1x/Menit, Kuota Per-IP, Anti-DoS Lockout) & getSafeClientIp (#7)', () => {
+		it('membatasi ukuran Map maksimal 10.000 bucket dengan eviksi FIFO, membatasi sweep penuh maksimal 1 kali per menit, dan menyertakan Retry-After pada respons 429', () => {
+			const baseNow = 2_000_000_000_000;
+			sweepExpiredRateLimitBuckets(baseNow + 20 * 60 * 1000);
+
+			// 1. Banjiri 10.500 kunci unik dalam jendela aktif -> ukuran Map tidak boleh pernah melampaui 10.000
+			for (let i = 0; i < 10_500; i++) {
+				recordFailedLoginAttempt(`flood-${i}@itam.local:198.51.100.${i % 250}`, baseNow + 1000);
+			}
+			expect(getRateLimitBucketCount()).toBeLessThanOrEqual(10_000);
+
+			// 2. Majukan waktu sehingga entri lama sebenarnya sudah kedaluwarsa, tetapi < 60 detik sejak sweep terakhir:
+			// sweep penuh TIDAK boleh langsung jalan di tiap request (throttled maks 1x/menit)
+			const expiredShortTtlStart = baseNow + 30 * 60 * 1000;
+			sweepExpiredRateLimitBuckets(expiredShortTtlStart); // set lastSweepAt = expiredShortTtlStart, Map kosong
+			expect(getRateLimitBucketCount()).toBe(0);
+
+			// Isi 250 entri pada t = expiredShortTtlStart - 14m50s (akan kedaluwarsa 10 detik setelah expiredShortTtlStart)
+			const nearExpiryWriteTime = expiredShortTtlStart - (15 * 60 * 1000 - 10_000);
+			for (let i = 0; i < 250; i++) {
+				recordFailedLoginAttempt(`near-${i}@itam.local:203.0.113.1`, nearExpiryWriteTime);
+			}
+			// Reset penanda waktu sweep terakhir ke expiredShortTtlStart tanpa menghapus entri yang belum kedaluwarsa saat itu
+			sweepExpiredRateLimitBuckets(expiredShortTtlStart);
+			expect(getRateLimitBucketCount()).toBe(250);
+
+			// 20 detik kemudian (entri sudah kedaluwarsa, tetapi baru 20 detik sejak sweep terakhir < 60 detik) -> sweep ditahan!
+			recordFailedLoginAttempt('probe-before-1min@itam.local:203.0.113.2', expiredShortTtlStart + 20_000);
+			expect(getRateLimitBucketCount()).toBe(251);
+
+			// 65 detik setelah sweep terakhir (>= 60 detik) -> sweep otomatis berjalan dan membersihkan seluruh 250 entri kedaluwarsa!
+			recordFailedLoginAttempt('probe-after-1min@itam.local:203.0.113.3', expiredShortTtlStart + 65_000);
+			expect(getRateLimitBucketCount()).toBe(2);
+
+			// Bersihkan Map
+			sweepExpiredRateLimitBuckets(expiredShortTtlStart + 60 * 60 * 1000);
+
+			// 3. getSafeClientIp tahan error dan fallback ke 'unknown'
+			expect(
+				getSafeClientIp({
+					getClientAddress: () => {
+						throw new Error('Address header missing');
+					}
+				})
+			).toBe('unknown');
+			expect(getSafeClientIp({ getClientAddress: () => ' 203.0.113.42 ' })).toBe('203.0.113.42');
+		});
+
+		it('mencegah penyerang dari IP lain mengunci akun Admin (isolasi IP+email), memblokir credential stuffing >20 percobaan per-IP, dan menangani balapan lockout Promise.all', async () => {
+			const suffix = randomUUID().slice(0, 8);
+			const adminTotp = generateTotpSecret(`rl-admin-${suffix}@itam.local`);
+			const victimAdmin = await prisma.user.create({
+				data: {
+					name: `Victim Admin RL ${suffix}`,
+					email: `rl-admin-${suffix}@itam.local`,
+					passwordHash,
+					role: 'ADMIN',
+					isActive: true,
+					mfaSecret: adminTotp.secret
+				}
+			});
+
+			const attackerIp = `198.51.100.${Math.floor(Math.random() * 200) + 10}`;
+			const officeAdminIp = `192.0.2.${Math.floor(Math.random() * 200) + 10}`;
+
+			// A. Balapan paralel 8 percobaan gagal dari IP penyerang ke email Admin -> penyerang terkunci 429 + header Retry-After
+			const attackerBurst = await Promise.allSettled(
+				Array.from({ length: 8 }, () =>
+					loginUser({
+						email: victimAdmin.email,
+						password: 'WrongAttackerPassword!',
+						ip: attackerIp
+					})
+				)
+			);
+			expect(attackerBurst.every((r) => r.status === 'rejected')).toBe(true);
+
+			let rateLimitedErr: unknown = null;
+			try {
+				await loginUser({
+					email: victimAdmin.email,
+					password: 'WrongAttackerPassword!',
+					ip: attackerIp
+				});
+			} catch (err) {
+				rateLimitedErr = err;
+			}
+			expect(rateLimitedErr).toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+			const rlHttpRes = toErrorResponse(rateLimitedErr);
+			expect(rlHttpRes.status).toBe(429);
+			expect(Number(rlHttpRes.headers.get('retry-after'))).toBeGreaterThan(0);
+
+			// B. Admin yang sah tetap BISA login normal dari IP kantornya sendiri tanpa terkunci oleh ulah penyerang!
+			const legitimateAdminLogin = await loginUser({
+				email: victimAdmin.email,
+				password: plainPassword,
+				totpCode: makeTotpCode(adminTotp.secret),
+				ip: officeAdminIp
+			});
+			expect(legitimateAdminLogin.user.id).toBe(victimAdmin.id);
+
+			// C. Kuota per-IP: satu IP mencoba credential stuffing ke 20 email berbeda (masing-masing hanya 1x gagal) -> percobaan ke-21 dari IP tersebut wajib 429!
+			const stuffingIp = `203.0.113.${Math.floor(Math.random() * 200) + 10}`;
+			for (let i = 0; i < 20; i++) {
+				await expect(
+					loginUser({
+						email: `nonexistent-stuff-${suffix}-${i}@itam.local`,
+						password: 'GuessPassword123!',
+						ip: stuffingIp
+					})
+				).rejects.toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
+			}
+
+			await expect(
+				loginUser({
+					email: `nonexistent-stuff-${suffix}-21@itam.local`,
+					password: 'GuessPassword123!',
+					ip: stuffingIp
+				})
+			).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
 		});
 	});
 });

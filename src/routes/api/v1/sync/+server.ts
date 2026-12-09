@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { getSafeClientIp } from '$lib/server/http/clientIp';
 import { listSyncOperations, processSyncBatch } from '$lib/server/services/syncService';
 import { listSyncQuerySchema, syncBatchRequestSchema } from '$lib/shared/schemas/sync';
 import { toErrorResponse } from '$lib/shared/errors';
@@ -24,7 +25,7 @@ export const POST: RequestHandler = async (event) => {
 	try {
 		const body = await event.request.json();
 		const parsed = syncBatchRequestSchema.parse(body);
-		const ip = event.getClientAddress?.() ?? undefined;
+		const ip = getSafeClientIp(event);
 		const result = await processSyncBatch(
 			event.locals.user,
 			parsed,

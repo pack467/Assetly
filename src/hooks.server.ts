@@ -10,6 +10,7 @@ import {
 	setAuthCookies
 } from '$lib/server/auth/tokens';
 import { getCorsHeadersForOrigin } from '$lib/server/cors';
+import { getSafeClientIp } from '$lib/server/http/clientIp';
 import { logger } from '$lib/server/logger';
 import { AppError, toErrorResponse } from '$lib/shared/errors';
 
@@ -163,12 +164,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 	if (canAutoRefreshCookie) {
 		const rawRefreshToken = event.cookies.get(REFRESHTOKEN_COOKIE) ?? null;
 		if (rawRefreshToken) {
-			let clientIp: string | undefined;
-			try {
-				clientIp = event.getClientAddress?.();
-			} catch {
-				clientIp = undefined;
-			}
+			const clientIp = getSafeClientIp(event);
 
 			const refreshed = await refreshSessionFromCookie({
 				refreshToken: rawRefreshToken,

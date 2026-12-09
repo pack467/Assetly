@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { getSafeClientIp } from '$lib/server/http/clientIp';
 import { assertCan } from '$lib/server/policy';
 import { uploadEvidence } from '$lib/server/services/evidenceService';
 import { MAX_EVIDENCE_BYTES } from '$lib/server/storage';
@@ -30,12 +31,7 @@ export const POST: RequestHandler = async (event) => {
 		}
 
 		const contentType = (event.request.headers.get('content-type') || '').toLowerCase();
-		let ip: string | undefined;
-		try {
-			ip = event.getClientAddress?.() ?? undefined;
-		} catch {
-			ip = undefined;
-		}
+		const ip = getSafeClientIp(event);
 
 		if (contentType.includes('multipart/form-data')) {
 			const formData = await event.request.formData();
