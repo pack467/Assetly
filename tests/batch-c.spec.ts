@@ -3,13 +3,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as OTPAuth from 'otpauth';
 import { prisma } from '../src/lib/server/db';
 import type { PolicyUser } from '../src/lib/server/policy';
-import { sha256Hex } from '../src/lib/shared/sha256';
+import { sha256Hex, sha256HexAsync, sha256HexFallback } from '../src/lib/shared/sha256';
 import {
 	clearCachedAssets,
 	findCachedAssetByCodeOrQr,
+	findCachedAssetByCodeOrQrAsync,
 	saveCachedAssetScanPayload,
 	saveCachedAssetsList
 } from '../src/lib/client/offlineQueue';
+import { generateRandomQrToken } from '../src/lib/server/services/assetService';
 import { GET as getAssetsHandler } from '../src/routes/api/v1/assets/+server';
 import { GET as getAssetByIdHandler } from '../src/routes/api/v1/assets/[id]/+server';
 import { GET as getAssetByCodeHandler } from '../src/routes/api/v1/assets/by-code/[code]/+server';
@@ -1501,6 +1503,92 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 				where: { id: asset2.id },
 				data: { status: 'AVAILABLE' }
 			});
+		});
+
+		it('memverifikasi vektor uji sha256.ts (0, 3, 55, 56, 63, 64, 65, 119, 120 byte, UTF-8 multibyte, & input panjang) terhadap node:crypto, prioritas crypto.subtle + fallback, serta entropi CSPRNG qrToken >= 128 bit', async () => {
+			const vectors: Array<{ label: string; value: string; expectedByteLen?: number }> = [
+				{ label: 'empty string (0B)', value: '', expectedByteLen: 0 },
+				{ label: 'abc (3B)', value: 'abc', expectedByteLen: 3 },
+				{ label: '55 bytes (batas akhir 1 blok sebelum spill padding)', value: 'a'.repeat(55), expectedByteLen: 55 },
+				{ label: '56 bytes (batas awal spill ke blok ke-2)', value: 'b'.repeat(56), expectedByteLen: 56 },
+				{ label: '63 bytes', value: 'c'.repeat(63), expectedByteLen: 63 },
+				{ label: '64 bytes (tepat 1 blok penuh)', value: 'd'.repeat(64), expectedByteLen: 64 },
+				{ label: '65 bytes (awal blok ke-2)', value: 'e'.repeat(65), expectedByteLen: 65 },
+				{ label: '119 bytes (batas akhir 2 blok sebelum spill padding)', value: 'f'.repeat(119), expectedByteLen: 119 },
+				{ label: '120 bytes (batas awal spill ke blok ke-3)', value: 'g'.repeat(120), expectedByteLen: 120 },
+				{ label: 'UTF-8 multibyte (2B, 3B, 4B surrogate pair)', value: 'Gudang Aset — Prüfungsgerät 🏢🔐📦 東京 𐍈' },
+				{ label: 'input panjang (>128 KB lintas >2000 blok)', value: 'Assetly-SHA256-LongStream!'.repeat(5042) }
+			];
+
+			for (const vec of vectors) {
+				if (vec.expectedByteLen !== undefined) {
+					expect(Buffer.byteLength(vec.value, 'utf8')).toBe(vec.expectedByteLen);
+				}
+				const expectedNodeHex = createHash('sha256').update(vec.value, 'utf8').digest('hex');
+
+				// 1. Jalur fallback manual murni
+				expect(sha256HexFallback(vec.value), `fallback mismatch on ${vec.label}`).toBe(
+					expectedNodeHex
+				);
+				expect(
+					await sha256HexAsync(vec.value, { subtle: null }),
+					`subtle:null fallback mismatch on ${vec.label}`
+				).toBe(expectedNodeHex);
+
+				// 2. Jalur utama WebCrypto crypto.subtle
+				expect(await sha256HexAsync(vec.value), `crypto.subtle mismatch on ${vec.label}`).toBe(
+					expectedNodeHex
+				);
+			}
+
+			// 3. Pastikan sha256HexAsync benar-benar memanggil crypto.subtle.digest bila tersedia,
+			//    dan jatuh ke fallback manual bila subtle.digest melempar error
+			let subtleCallCount = 0;
+			const spiedSubtle: Pick<SubtleCrypto, 'digest'> = {
+				async digest(algorithm, data) {
+					subtleCallCount++;
+					return globalThis.crypto.subtle.digest(algorithm, data);
+				}
+			};
+			const sample = 'uji-prioritas-webcrypto-subtle';
+			const expectedSampleHex = createHash('sha256').update(sample, 'utf8').digest('hex');
+			expect(await sha256HexAsync(sample, { subtle: spiedSubtle })).toBe(expectedSampleHex);
+			expect(subtleCallCount).toBe(1);
+
+			const throwingSubtle: Pick<SubtleCrypto, 'digest'> = {
+				async digest() {
+					throw new Error('Insecure context simulated');
+				}
+			};
+			expect(await sha256HexAsync(sample, { subtle: throwingSubtle })).toBe(expectedSampleHex);
+
+			// 4. Verifikasi findCachedAssetByCodeOrQrAsync memakai jalur async WebCrypto dengan benar
+			clearCachedAssets();
+			const asyncQr = generateRandomQrToken();
+			saveCachedAssetsList([
+				{
+					id: randomUUID(),
+					code: 'AST-SUBTLE-01',
+					qrTokenHash: await sha256HexAsync(asyncQr),
+					name: 'Router Uji WebCrypto',
+					status: 'AVAILABLE',
+					serialNumber: null
+				}
+			]);
+			const hitAsync = await findCachedAssetByCodeOrQrAsync(asyncQr);
+			expect(hitAsync?.asset.code).toBe('AST-SUBTLE-01');
+
+			// 5. Konfirmasi qrToken dibangkitkan dari CSPRNG >= 128 bit (18 byte = 144 bit -> 24 karakter base64url)
+			const seenTokens = new Set<string>();
+			for (let i = 0; i < 64; i++) {
+				const token = generateRandomQrToken();
+				expect(token).toMatch(/^[A-Za-z0-9_-]{24}$/);
+				const decodedBytes = Buffer.from(token, 'base64url');
+				expect(decodedBytes.byteLength * 8).toBeGreaterThanOrEqual(128);
+				expect(decodedBytes.byteLength * 8).toBe(144);
+				seenTokens.add(token);
+			}
+			expect(seenTokens.size).toBe(64);
 		});
 	});
 });

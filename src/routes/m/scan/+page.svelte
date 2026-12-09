@@ -3,7 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { mobileApi } from '$lib/client/api';
 	import {
-		findCachedAssetByCodeOrQr,
+		findCachedAssetByCodeOrQrAsync,
 		getCachedAssetsList,
 		saveCachedAssetsList,
 		type CachedAssetSummary
@@ -152,8 +152,8 @@
 				`Barang dengan kode atau QR "${rawValue}" tidak ditemukan.`
 			);
 		} catch {
-			// Bagian 10.2 (#3): Saat offline, cari dari cache barang lokal (kode, qrToken, atau nomor seri)
-			const cached = findCachedAssetByCodeOrQr(rawValue);
+			// Bagian 10.2 (#3): Saat offline, cari dari cache barang lokal (kode, qrToken/qrTokenHash, atau nomor seri)
+			const cached = await findCachedAssetByCodeOrQrAsync(rawValue);
 			if (cached) {
 				isUsingOfflineCache = true;
 				stopQrCamera();

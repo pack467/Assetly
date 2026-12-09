@@ -7,7 +7,7 @@ import { lockGlobalGuard, lockLoan, trackAssetRowLockInTest } from '$lib/server/
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { isValidAssetStatusTransition } from '$lib/shared/enums';
 import { AppError } from '$lib/shared/errors';
-import { sha256Hex } from '$lib/shared/sha256';
+import { sha256HexAsync } from '$lib/shared/sha256';
 import { supersedePendingHandoversForLoan } from './handoverService';
 import type { z } from 'zod';
 import type {
@@ -149,13 +149,14 @@ export async function listAssets(
 		})
 	]);
 
-	return {
-		items: assets.map((a) => {
+	const items = await Promise.all(
+		assets.map(async (a) => {
 			const activeLoanItem = a.loanItems[0] ?? null;
 			return {
 				id: a.id,
 				code: a.code,
 				qrToken: a.qrToken,
+				qrTokenHash: await sha256HexAsync(a.qrToken),
 				name: a.name,
 				status: a.status,
 				serialNumber: a.serialNumber,
@@ -172,7 +173,11 @@ export async function listAssets(
 				createdAt: a.createdAt,
 				updatedAt: a.updatedAt
 			};
-		}),
+		})
+	);
+
+	return {
+		items,
 		pagination: {
 			page,
 			pageSize,
@@ -227,7 +232,7 @@ export async function getAssetDetail(actor: PolicyUser | null | undefined, id: s
 	}
 
 	const activeLoanItem = asset.loanItems.find((li) => li.returnedAt === null) ?? null;
-	const qrTokenHash = sha256Hex(asset.qrToken);
+	const qrTokenHash = await sha256HexAsync(asset.qrToken);
 	const { qrToken: rawQrToken, loanItems: fullLoanItems, ...safeAsset } = asset;
 
 	return {
@@ -320,7 +325,7 @@ export async function getAssetScanInfo(
 			id: asset.id,
 			code: asset.code,
 			...(actor.role === 'ADMIN' ? { qrToken: asset.qrToken } : {}),
-			qrTokenHash: sha256Hex(asset.qrToken),
+			qrTokenHash: await sha256HexAsync(asset.qrToken),
 			name: asset.name,
 			status: asset.status,
 			photoUrl: asset.photoUrl,

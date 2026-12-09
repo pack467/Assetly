@@ -1,7 +1,10 @@
 /**
- * Implementasi SHA-256 sinkron murni (FIPS 180-4, tanpa dependensi eksternal)
- * yang berjalan identik di server Node.js maupun browser/WebView Capacitor
- * (termasuk pada konteks HTTP non-TLS saat debugging USB di mana crypto.subtle tidak tersedia).
+ * Utilitas SHA-256 lintas-lingkungan (Node.js, Browser, & Capacitor WebView):
+ * - `sha256HexAsync`: memakai WebCrypto native `crypto.subtle.digest('SHA-256', ...)` bila tersedia
+ *   (HTTPS / Capacitor / Node 20+), dan otomatis jatuh ke fallback FIPS 180-4 manual bila `crypto.subtle`
+ *   tidak tersedia (mis. konteks HTTP non-secure saat debugging LAN/USB).
+ * - `sha256HexFallback` / `sha256Hex`: implementasi SHA-256 sinkron murni (FIPS 180-4) untuk fallback
+ *   dan pemanggil sinkron kompatibilitas mundur.
  */
 const K = new Uint32Array([
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -18,7 +21,7 @@ function rotr(x: number, n: number): number {
 	return (x >>> n) | (x << (32 - n));
 }
 
-export function sha256Hex(input: string): string {
+export function sha256HexFallback(input: string): string {
 	const bytes = new TextEncoder().encode(input);
 	const bitLen = bytes.length * 8;
 
@@ -93,4 +96,35 @@ export function sha256Hex(input: string): string {
 	return [h0, h1, h2, h3, h4, h5, h6, h7]
 		.map((v) => v.toString(16).padStart(8, '0'))
 		.join('');
+}
+
+export const sha256Hex = sha256HexFallback;
+
+export async function sha256HexAsync(
+	input: string,
+	options?: { subtle?: Pick<SubtleCrypto, 'digest'> | null }
+): Promise<string> {
+	const subtle =
+		options && 'subtle' in options
+			? options.subtle
+			: typeof globalThis.crypto !== 'undefined'
+				? globalThis.crypto?.subtle
+				: undefined;
+
+	if (subtle && typeof subtle.digest === 'function') {
+		try {
+			const bytes = new TextEncoder().encode(input);
+			const digestBuffer = await subtle.digest('SHA-256', bytes);
+			const digestBytes = new Uint8Array(digestBuffer);
+			let hex = '';
+			for (let i = 0; i < digestBytes.length; i++) {
+				hex += digestBytes[i].toString(16).padStart(2, '0');
+			}
+			return hex;
+		} catch {
+			return sha256HexFallback(input);
+		}
+	}
+
+	return sha256HexFallback(input);
 }

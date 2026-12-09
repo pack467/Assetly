@@ -17,7 +17,7 @@ import {
 	clearMobileSessionStorageCaches,
 	resolveCurrentOfflineUserId
 } from '$lib/client/tokenStorage';
-import { sha256Hex } from '$lib/shared/sha256';
+import { sha256Hex, sha256HexAsync } from '$lib/shared/sha256';
 
 export type OfflineOpType =
 	| 'LOAN_CREATE'
@@ -602,15 +602,13 @@ function buildDisplayScanPayloadFromSummary(item: CachedAssetSummary): CachedAss
 	};
 }
 
-/**
- * Mencari barang di cache lokal berdasarkan kode barang (AST-XXXX), qrToken/qrTokenHash (SHA-256), atau nomor seri.
- * Tetap sinkron dan kompatibel mundur dengan cache lama yang masih menyimpan qrToken mentah (#9).
- */
-export function findCachedAssetByCodeOrQr(rawQuery: string): CachedAssetScanPayload | null {
-	const q = (rawQuery ?? '').trim();
+function matchCachedAssetWithPrecomputedHash(
+	rawQuery: string,
+	queryHash: string
+): CachedAssetScanPayload | null {
+	const q = rawQuery.trim();
 	if (!q) return null;
 	const upper = q.toUpperCase();
-	const queryHash = sha256Hex(q);
 
 	const scanMap =
 		readSessionJson<Record<string, CachedAssetScanPayload>>(ASSET_SCAN_MAP_CACHE_KEY) ??
@@ -652,6 +650,29 @@ export function findCachedAssetByCodeOrQr(rawQuery: string): CachedAssetScanPayl
 	}
 
 	return null;
+}
+
+/**
+ * Mencari barang di cache lokal berdasarkan kode barang (AST-XXXX), qrToken/qrTokenHash (SHA-256), atau nomor seri.
+ * Tetap sinkron dan kompatibel mundur dengan pemanggil lama & tes yang memanggil tanpa await (#9).
+ */
+export function findCachedAssetByCodeOrQr(rawQuery: string): CachedAssetScanPayload | null {
+	const q = (rawQuery ?? '').trim();
+	if (!q) return null;
+	return matchCachedAssetWithPrecomputedHash(q, sha256Hex(q));
+}
+
+/**
+ * Versi asinkron pencarian cache lokal yang mengutamakan WebCrypto native `crypto.subtle.digest`
+ * bila tersedia dan jatuh ke fallback SHA-256 manual pada konteks HTTP non-secure (#9).
+ */
+export async function findCachedAssetByCodeOrQrAsync(
+	rawQuery: string
+): Promise<CachedAssetScanPayload | null> {
+	const q = (rawQuery ?? '').trim();
+	if (!q) return null;
+	const queryHash = await sha256HexAsync(q);
+	return matchCachedAssetWithPrecomputedHash(q, queryHash);
 }
 
 export function clearCachedAssets(): void {
