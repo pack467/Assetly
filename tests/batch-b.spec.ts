@@ -16,6 +16,7 @@ import {
 	closeShift,
 	getActiveOutstandingLoanItems
 } from '../src/lib/server/services/shiftService';
+import { processSyncBatch } from '../src/lib/server/services/syncService';
 
 const VALID_JPEG_BUFFER = Buffer.from([
 	0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48,
@@ -724,6 +725,102 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 			} finally {
 				await prisma.handover.delete({ where: { id: legacyHo.id } });
 			}
+		});
+	});
+
+	describe('6. Proteksi LOAN_RETURN Offline via assetId terhadap Pinjaman Baru Peminjam Lain (#5)', () => {
+		it('menolak (CONFLICT INVALID_STATUS_TRANSITION) LOAN_RETURN offline petugas via assetId yang dibuat sebelum pinjaman aktif baru milik peminjam lain', async () => {
+			const asset = await mintAsset('Kamera Offline Return Race #5');
+			const evOutA = await mintEvidence(borrowerA, 'CHECKOUT');
+
+			// T0: Borrower A meminjam barang
+			const loanA = await createLoan(borrowerA, {
+				assetId: asset.id,
+				evidenceId: evOutA.id,
+				purpose: 'Pinjaman Awal Borrower A #5',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString()
+			});
+
+			// T1: Petugas mencatat pengembalian offline di HP hanya berbekal assetId (scan QR barang)
+			const evOfficerOffline = await mintEvidence(officerActor, 'RETURN');
+			const t1ClientCreatedAt = new Date().toISOString();
+
+			await new Promise((r) => setTimeout(r, 25));
+
+			// T2: Borrower A ternyata sudah mengembalikan barang secara online lebih dulu
+			const evRetOnlineA = await mintEvidence(borrowerA, 'RETURN');
+			await returnLoanItem(borrowerA, loanA.loan.items[0].id, {
+				returnCondition: 'NORMAL',
+				evidenceId: evRetOnlineA.id
+			});
+
+			await new Promise((r) => setTimeout(r, 25));
+
+			// T3: Borrower B meminjam barang yang sama (Loan B baru, createdAt > T1)
+			const evOutB = await mintEvidence(borrowerB, 'CHECKOUT');
+			const loanB = await createLoan(borrowerB, {
+				assetId: asset.id,
+				evidenceId: evOutB.id,
+				purpose: 'Pinjaman Baru Borrower B #5',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString()
+			});
+
+			// T4: HP petugas mendapat sinyal dan mengirim antrean LOAN_RETURN dari T1
+			const syncRes = await processSyncBatch(officerActor, {
+				operations: [
+					{
+						clientOpId: `op-stale-ret-${randomUUID()}`,
+						type: 'LOAN_RETURN',
+						clientCreatedAt: t1ClientCreatedAt,
+						payload: {
+							assetId: asset.id,
+							returnCondition: 'NORMAL',
+							evidenceId: evOfficerOffline.id
+						}
+					}
+				]
+			});
+
+			// Wajib CONFLICT, BUKAN menutup pinjaman aktif Borrower B!
+			expect(syncRes.results[0].status).toBe('CONFLICT');
+			expect(syncRes.results[0].code).toBe('INVALID_STATUS_TRANSITION');
+
+			const freshLoanB = await prisma.loan.findUniqueOrThrow({
+				where: { id: loanB.loan.id },
+				include: { items: true }
+			});
+			expect(freshLoanB.status).toBe('ACTIVE');
+			expect(freshLoanB.items[0].returnedAt).toBeNull();
+
+			const freshAsset = await prisma.asset.findUniqueOrThrow({ where: { id: asset.id } });
+			expect(freshAsset.status).toBe('BORROWED');
+
+			// Juga menolak bila payload menyertakan borrowerId yang tidak cocok dengan peminjam aktif saat ini
+			const evOfficerMismatch = await mintEvidence(officerActor, 'RETURN');
+			const syncMismatchBorrower = await processSyncBatch(officerActor, {
+				operations: [
+					{
+						clientOpId: `op-mismatch-borrower-${randomUUID()}`,
+						type: 'LOAN_RETURN',
+						clientCreatedAt: new Date(Date.now() + 5000).toISOString(),
+						payload: {
+							assetId: asset.id,
+							borrowerId: borrowerA.id,
+							returnCondition: 'NORMAL',
+							evidenceId: evOfficerMismatch.id
+						}
+					}
+				]
+			});
+			expect(syncMismatchBorrower.results[0].status).toBe('CONFLICT');
+			expect(syncMismatchBorrower.results[0].code).toBe('INVALID_STATUS_TRANSITION');
+
+			// Bersihkan Loan B
+			const evRetB = await mintEvidence(borrowerB, 'RETURN');
+			await returnLoanItem(borrowerB, loanB.loan.items[0].id, {
+				returnCondition: 'NORMAL',
+				evidenceId: evRetB.id
+			});
 		});
 	});
 });

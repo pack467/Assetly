@@ -38,6 +38,7 @@ export interface SyncOperationResultItem {
 async function executeSingleOperation(
 	actor: PolicyUser,
 	op: SyncOperationItemInput,
+	clientCreatedAt: Date,
 	ip: string | undefined,
 	tx: DbTx
 ): Promise<unknown> {
@@ -61,29 +62,98 @@ async function executeSingleOperation(
 			let loanItemId =
 				typeof rawPayload.loanItemId === 'string' ? rawPayload.loanItemId.trim() : '';
 
-			// Bila klien offline mengirim assetId, cari LoanItem aktif ATAU LoanItem yang baru saja dikembalikan
-			// oleh operasi dengan evidenceId yang sama (pemulihan crash sebelum SyncOperation tercatat)
+			// Bila klien offline mengirim assetId, cari pemulihan idempoten berdasarkan returnEvidenceId lebih dulu,
+			// lalu cari LoanItem aktif dengan memverifikasi bahwa pinjaman aktif tersebut tidak dibuat setelah clientCreatedAt (#5)
 			if (!loanItemId && typeof rawPayload.assetId === 'string') {
 				const assetId = rawPayload.assetId.trim();
-				const activeLoanItem = await tx.loanItem.findFirst({
-					where: {
-						assetId,
-						returnedAt: null
-					},
-					select: { id: true }
-				});
-				if (activeLoanItem) {
-					loanItemId = activeLoanItem.id;
-				} else if (typeof rawPayload.evidenceId === 'string') {
+				const evidenceIdCandidate =
+					typeof rawPayload.evidenceId === 'string' ? rawPayload.evidenceId.trim() : '';
+
+				if (evidenceIdCandidate) {
 					const alreadyReturnedBySameEv = await tx.loanItem.findFirst({
 						where: {
 							assetId,
-							returnEvidenceId: rawPayload.evidenceId.trim()
+							returnEvidenceId: evidenceIdCandidate
 						},
 						select: { id: true }
 					});
 					if (alreadyReturnedBySameEv) {
 						loanItemId = alreadyReturnedBySameEv.id;
+					}
+				}
+
+				if (!loanItemId) {
+					const activeLoanItem = await tx.loanItem.findFirst({
+						where: {
+							assetId,
+							returnedAt: null,
+							loan: { status: 'ACTIVE' }
+						},
+						select: {
+							id: true,
+							loanId: true,
+							loan: {
+								select: {
+									id: true,
+									borrowerId: true,
+									createdAt: true,
+									clientOpId: true
+								}
+							}
+						}
+					});
+
+					if (activeLoanItem) {
+						const expectedLoanId =
+							typeof rawPayload.loanId === 'string' ? rawPayload.loanId.trim() : '';
+						if (expectedLoanId && activeLoanItem.loanId !== expectedLoanId) {
+							throw new AppError(
+								'INVALID_STATUS_TRANSITION',
+								'Peminjaman aktif barang ini sudah berubah dari catatan offline.',
+								{ expectedLoanId, activeLoanId: activeLoanItem.loanId },
+								409
+							);
+						}
+
+						const expectedBorrowerId =
+							typeof rawPayload.borrowerId === 'string' ? rawPayload.borrowerId.trim() : '';
+						if (expectedBorrowerId && activeLoanItem.loan.borrowerId !== expectedBorrowerId) {
+							throw new AppError(
+								'INVALID_STATUS_TRANSITION',
+								'Peminjaman aktif barang ini milik peminjam yang berbeda dari catatan pengembalian offline.',
+								{
+									expectedBorrowerId,
+									activeBorrowerId: activeLoanItem.loan.borrowerId
+								},
+								409
+							);
+						}
+
+						let effectiveLoanStartedAt = activeLoanItem.loan.createdAt;
+						if (activeLoanItem.loan.clientOpId) {
+							const loanSyncOp = await tx.syncOperation.findUnique({
+								where: { clientOpId: activeLoanItem.loan.clientOpId },
+								select: { clientCreatedAt: true }
+							});
+							if (loanSyncOp && loanSyncOp.clientCreatedAt < effectiveLoanStartedAt) {
+								effectiveLoanStartedAt = loanSyncOp.clientCreatedAt;
+							}
+						}
+
+						if (effectiveLoanStartedAt.getTime() > clientCreatedAt.getTime()) {
+							throw new AppError(
+								'INVALID_STATUS_TRANSITION',
+								'Peminjaman aktif saat ini dibuat setelah waktu pencatatan pengembalian offline sehingga tidak boleh ditutup.',
+								{
+									activeLoanId: activeLoanItem.loanId,
+									loanStartedAt: effectiveLoanStartedAt.toISOString(),
+									returnClientCreatedAt: clientCreatedAt.toISOString()
+								},
+								409
+							);
+						}
+
+						loanItemId = activeLoanItem.id;
 					}
 				}
 			}
@@ -351,7 +421,7 @@ async function processSingleSyncOperationWithLock(
 				}
 
 				// 3. Eksekusi operasi domain & catat SyncOperation ACCEPTED di dalam transaksi lockTx yang sama (1 koneksi)
-				const data = await executeSingleOperation(actor, op, ip, lockTx);
+				const data = await executeSingleOperation(actor, op, clientCreatedAt, ip, lockTx);
 				const { record, alreadyExisted } = await saveSyncOperationInTx(lockTx, {
 					actorId: actor.id,
 					op,
