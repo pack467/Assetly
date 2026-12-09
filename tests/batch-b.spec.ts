@@ -823,4 +823,90 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 			});
 		});
 	});
+
+	describe('7. Pengurutan Kunci Multi-Barang assetId ASC Mencegah Deadlock 40P01 (#12)', () => {
+		it('mencegah deadlock PostgreSQL 40P01 saat beberapa peminjaman keranjang multi-barang mengunci barang dengan urutan terbalik secara paralel', async () => {
+			for (let round = 0; round < 3; round++) {
+				const rawAssets = await Promise.all(
+					Array.from({ length: 6 }, (_, idx) => mintAsset(`Keranjang Multi #12 R${round}-${idx}`))
+				);
+				const sortedAsc = [...rawAssets].sort((a, b) => a.id.localeCompare(b.id));
+				const sortedDesc = [...sortedAsc].reverse();
+
+				// 4 pekerja paralel (2 urutan ASC, 2 urutan DESC) masing-masing dengan 6 bukti foto unik
+				const workerEvidences = await Promise.all([
+					Promise.all(sortedAsc.map(() => mintEvidence(borrowerA, 'CHECKOUT'))),
+					Promise.all(sortedDesc.map(() => mintEvidence(borrowerB, 'CHECKOUT'))),
+					Promise.all(sortedAsc.map(() => mintEvidence(borrowerA, 'CHECKOUT'))),
+					Promise.all(sortedDesc.map(() => mintEvidence(borrowerB, 'CHECKOUT')))
+				]);
+
+				const expectedReturnAt = new Date(Date.now() + 86400_000).toISOString();
+
+				const outcomes = await Promise.allSettled([
+					createLoan(borrowerA, {
+						purpose: `Keranjang ASC-1 R${round}`,
+						expectedReturnAt,
+						items: sortedAsc.map((a, i) => ({
+							assetId: a.id,
+							checkoutEvidenceId: workerEvidences[0][i].id
+						}))
+					}),
+					createLoan(borrowerB, {
+						purpose: `Keranjang DESC-1 R${round}`,
+						expectedReturnAt,
+						items: sortedDesc.map((a, i) => ({
+							assetId: a.id,
+							checkoutEvidenceId: workerEvidences[1][i].id
+						}))
+					}),
+					createLoan(borrowerA, {
+						purpose: `Keranjang ASC-2 R${round}`,
+						expectedReturnAt,
+						items: sortedAsc.map((a, i) => ({
+							assetId: a.id,
+							checkoutEvidenceId: workerEvidences[2][i].id
+						}))
+					}),
+					createLoan(borrowerB, {
+						purpose: `Keranjang DESC-2 R${round}`,
+						expectedReturnAt,
+						items: sortedDesc.map((a, i) => ({
+							assetId: a.id,
+							checkoutEvidenceId: workerEvidences[3][i].id
+						}))
+					})
+				]);
+
+				const fulfilled = outcomes.filter((o) => o.status === 'fulfilled');
+				const rejected = outcomes.filter(
+					(o): o is PromiseRejectedResult => o.status === 'rejected'
+				);
+
+				// Tepat 1 pemenang dan 3 lainnya wajib gagal dengan AppError 409 bersih (BUKAN deadlock PostgreSQL 40P01 / error 500)
+				expect(fulfilled).toHaveLength(1);
+				expect(rejected).toHaveLength(3);
+				for (const rej of rejected) {
+					expect(rej.reason).toMatchObject({
+						status: 409
+					});
+					expect(['ALREADY_BORROWED_CONFLICT', 'ASSET_NOT_AVAILABLE']).toContain(
+						(rej.reason as { code?: string }).code
+					);
+				}
+
+				const winningLoan = (
+					fulfilled[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof createLoan>>>
+				).value.loan;
+				const winnerActor = winningLoan.borrowerId === borrowerA.id ? borrowerA : borrowerB;
+				for (const li of winningLoan.items) {
+					const evRet = await mintEvidence(winnerActor, 'RETURN');
+					await returnLoanItem(winnerActor, li.id, {
+						returnCondition: 'NORMAL',
+						evidenceId: evRet.id
+					});
+				}
+			}
+		});
+	});
 });

@@ -228,8 +228,11 @@ export async function createLoan(
 			const nextLoanStatus: LoanStatus = requiresApproval ? 'PENDING_APPROVAL' : 'ACTIVE';
 			const nextAssetStatus = requiresApproval ? 'PENDING_APPROVAL' : 'BORROWED';
 
-			// Kunci dan ubah status tiap barang secara atomik (optimistic/conditional update)
-			for (const item of normalizedItems) {
+			// Kunci dan ubah status tiap barang secara atomik dalam urutan assetId ASC baku (L5) untuk mencegah deadlock 40P01 (#12)
+			const sortedItemsForLock = [...normalizedItems].sort((a, b) =>
+				a.assetId.localeCompare(b.assetId)
+			);
+			for (const item of sortedItemsForLock) {
 				const asset = assetMap.get(item.assetId)!;
 				const updatedCount = await tx.asset.updateMany({
 					where: {
@@ -686,6 +689,8 @@ export async function approveLoan(
 
 	const now = new Date();
 	const updated = await prisma.$transaction(async (tx) => {
+		await lockLoan(tx, loanId);
+
 		// Klaim atomik status Loan PENDING_APPROVAL -> ACTIVE (#8)
 		const claimedLoan = await tx.loan.updateMany({
 			where: {
@@ -706,7 +711,10 @@ export async function approveLoan(
 			);
 		}
 
-		for (const item of existing.items) {
+		const sortedApproveItems = [...existing.items].sort((a, b) =>
+			a.assetId.localeCompare(b.assetId)
+		);
+		for (const item of sortedApproveItems) {
 			if (!isValidAssetStatusTransition(item.asset.status, 'BORROWED')) {
 				throw new AppError(
 					'INVALID_STATUS_TRANSITION',
@@ -805,7 +813,10 @@ export async function rejectLoan(
 			);
 		}
 
-		for (const item of existing.items) {
+		const sortedRejectItems = [...existing.items].sort((a, b) =>
+			a.assetId.localeCompare(b.assetId)
+		);
+		for (const item of sortedRejectItems) {
 			if (!isValidAssetStatusTransition(item.asset.status, 'AVAILABLE')) {
 				throw new AppError(
 					'INVALID_STATUS_TRANSITION',
