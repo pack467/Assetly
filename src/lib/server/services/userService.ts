@@ -3,6 +3,7 @@ import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
 import { lockGlobalGuard, lockUsers } from '$lib/server/locks';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
 import { hashPassword } from '$lib/server/auth/password';
+import { clearRefreshGraceForUser } from '$lib/server/auth/service';
 import { generateTotpSecret } from '$lib/server/auth/totp';
 import { AppError } from '$lib/shared/errors';
 import type { z } from 'zod';
@@ -194,6 +195,7 @@ export async function updateUser(
 	}
 
 	const passwordHash = input.password ? await hashPassword(input.password) : undefined;
+	let sessionsWereRevoked = false;
 
 	const updated = await prisma.$transaction(async (tx) => {
 		// Kunci global guard (L1) diikuti kunci user terkait dalam urutan ASC baku (L2) (#12, #13)
@@ -282,6 +284,20 @@ export async function updateUser(
 			}
 		}
 
+		// Pastikan akun ber-role ADMIN selalu memiliki mfaSecret (fail-closed BR-19, #8)
+		const effectiveTotpSetup =
+			totpSetup ??
+			(effectiveRole === 'ADMIN' && !freshTarget.mfaSecret
+				? generateTotpSecret(freshTarget.email)
+				: null);
+		totpSetup = effectiveTotpSetup;
+
+		const shouldRevokeAllSessions =
+			Boolean(passwordHash) ||
+			Boolean(effectiveTotpSetup) ||
+			effectiveRole !== freshTarget.role ||
+			(effectiveIsActive === false && freshTarget.isActive === true);
+
 		const user = await tx.user.update({
 			where: { id: userId },
 			data: {
@@ -289,16 +305,24 @@ export async function updateUser(
 				...(input.role !== undefined ? { role: input.role } : {}),
 				...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
 				...(passwordHash !== undefined ? { passwordHash } : {}),
-				...(totpSetup ? { mfaSecret: totpSetup.secret } : {})
+				...(effectiveTotpSetup
+					? {
+							mfaSecret: effectiveTotpSetup.secret,
+							lastTotpStep: null
+						}
+					: {})
 			}
 		});
 
-		// Jika user dinonaktifkan, cabut seluruh sesi aktifnya segera
-		if (input.isActive === false) {
-			await tx.session.updateMany({
+		// #8: Cabut seluruh sesi aktif segera dalam transaksi yang sama bila password, mfaSecret, role, atau status aktif berubah
+		let revokedSessionsCount = 0;
+		if (shouldRevokeAllSessions) {
+			const revokedRes = await tx.session.updateMany({
 				where: { userId, revokedAt: null },
 				data: { revokedAt: new Date() }
 			});
+			revokedSessionsCount = revokedRes.count;
+			sessionsWereRevoked = true;
 		}
 
 		await writeAuditLog(tx, {
@@ -307,10 +331,10 @@ export async function updateUser(
 			entityType: 'User',
 			entityId: user.id,
 			before: {
-				name: existing.name,
-				role: existing.role,
-				isActive: existing.isActive,
-				hasTotp: Boolean(existing.mfaSecret)
+				name: freshTarget.name,
+				role: freshTarget.role,
+				isActive: freshTarget.isActive,
+				hasTotp: Boolean(freshTarget.mfaSecret)
 			},
 			after: {
 				name: user.name,
@@ -318,13 +342,21 @@ export async function updateUser(
 				isActive: user.isActive,
 				hasTotp: Boolean(user.mfaSecret),
 				passwordChanged: Boolean(passwordHash),
-				totpRegenerated: Boolean(totpSetup)
+				totpRegenerated: Boolean(effectiveTotpSetup),
+				sessionsRevoked: shouldRevokeAllSessions,
+				revokedSessionsCount
 			},
 			ip: ip ?? null
 		});
 
 		return user;
 	}, DEFAULT_TX_OPTIONS);
+
+	if (sessionsWereRevoked) {
+		clearRefreshGraceForUser(userId);
+	}
+
+	const reauthRequired = sessionsWereRevoked && adminActor.id === userId;
 
 	return {
 		user: {
@@ -336,7 +368,8 @@ export async function updateUser(
 			hasTotp: Boolean(updated.mfaSecret),
 			updatedAt: updated.updatedAt
 		},
-		...(totpSetup ? { totpSetup } : {})
+		...(totpSetup ? { totpSetup } : {}),
+		...(reauthRequired ? { reauthRequired: true } : {})
 	};
 }
 

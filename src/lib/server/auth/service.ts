@@ -281,6 +281,14 @@ export function clearCookieRefreshGraceForSession(sessionId: string) {
 	}
 }
 
+export function clearRefreshGraceForUser(userId: string) {
+	for (const [hash, entry] of recentCookieRefreshes.entries()) {
+		if (entry.result.user.id === userId) {
+			recentCookieRefreshes.delete(hash);
+		}
+	}
+}
+
 /**
  * Merotasi sesi berbasis cookie (Web Admin) dengan single-flight coalescing dan masa toleransi singkat
  * agar request paralel dari halaman yang sama saat access token kedaluwarsa tidak saling menggagalkan (#5).

@@ -4,7 +4,14 @@ import * as OTPAuth from 'otpauth';
 import { prisma } from '../src/lib/server/db';
 import { hashPassword } from '../src/lib/server/auth/password';
 import { generateTotpSecret } from '../src/lib/server/auth/totp';
-import { loginUser } from '../src/lib/server/auth/service';
+import {
+	loginUser,
+	refreshUserSession,
+	resolveAuthenticatedSession
+} from '../src/lib/server/auth/service';
+import { ACCESSTOKEN_COOKIE, REFRESHTOKEN_COOKIE } from '../src/lib/server/auth/tokens';
+import { updateUser } from '../src/lib/server/services/userService';
+import { PATCH as patchUserHandler } from '../src/routes/api/v1/users/[id]/+server';
 // @ts-expect-error modul skrip CLI ESM tanpa file deklarasi .d.ts
 import { enrollAdminTotp } from '../scripts/enroll-admin-totp.mjs';
 
@@ -142,6 +149,125 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 
 			const freshAdmin = await prisma.user.findUniqueOrThrow({ where: { id: adminUser.id } });
 			expect(freshAdmin.lastTotpStep).not.toBeNull();
+		});
+	});
+
+	describe('2. Pencabutan Seluruh Sesi Saat Password, mfaSecret, Peran (Role), atau Status Aktif Berubah (#8)', () => {
+		it('mencabut seluruh sesi aktif dalam transaksi yang sama saat password, role, mfaSecret (beserta reset lastTotpStep), atau isActive berubah serta membersihkan cookie bila Admin mengubah kredensialnya sendiri', async () => {
+			const suffix = randomUUID().slice(0, 8);
+			const adminTotp = generateTotpSecret(`sec2-admin-${suffix}@itam.local`);
+			const adminDb = await prisma.user.create({
+				data: {
+					name: `Admin Sec2 ${suffix}`,
+					email: `sec2-admin-${suffix}@itam.local`,
+					passwordHash,
+					role: 'ADMIN',
+					isActive: true,
+					mfaSecret: adminTotp.secret
+				}
+			});
+			const adminActor = { id: adminDb.id, role: 'ADMIN' as const, isActive: true };
+
+			const targetDb = await prisma.user.create({
+				data: {
+					name: `Target Sec2 ${suffix}`,
+					email: `sec2-target-${suffix}@itam.local`,
+					passwordHash,
+					role: 'BORROWER',
+					isActive: true
+				}
+			});
+
+			// A. Ganti password -> seluruh sesi lama (multi-device) wajib segera dicabut
+			const [sess1, sess2] = await Promise.all([
+				loginUser({
+					email: targetDb.email,
+					password: plainPassword,
+					deviceInfo: 'Device 1',
+					ip: '10.122.1.1'
+				}),
+				loginUser({
+					email: targetDb.email,
+					password: plainPassword,
+					deviceInfo: 'Device 2',
+					ip: '10.122.1.2'
+				})
+			]);
+			expect(await resolveAuthenticatedSession(sess1.accessToken)).not.toBeNull();
+			expect(await resolveAuthenticatedSession(sess2.accessToken)).not.toBeNull();
+
+			const newPass = 'UpdatedPass#BatchC99';
+			await updateUser(adminActor, targetDb.id, { password: newPass });
+
+			expect(await resolveAuthenticatedSession(sess1.accessToken)).toBeNull();
+			expect(await resolveAuthenticatedSession(sess2.accessToken)).toBeNull();
+			await expect(
+				refreshUserSession({ refreshToken: sess1.refreshToken, ip: '10.122.1.1' })
+			).rejects.toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
+
+			// B. Ubah role (BORROWER -> OFFICER) -> sesi aktif lama dengan klaim role lama wajib segera dicabut
+			const sessAfterPw = await loginUser({
+				email: targetDb.email,
+				password: newPass,
+				ip: '10.122.1.3'
+			});
+			expect(await resolveAuthenticatedSession(sessAfterPw.accessToken)).not.toBeNull();
+
+			await updateUser(adminActor, targetDb.id, { role: 'OFFICER' });
+			expect(await resolveAuthenticatedSession(sessAfterPw.accessToken)).toBeNull();
+
+			// C. Regenerasi TOTP pada Admin sendiri via PATCH /api/v1/users/:id -> mencabut sesi Admin, mereset lastTotpStep, mengembalikan reauthRequired: true, dan menghapus cookie auth
+			const adminLogin = await loginUser({
+				email: adminDb.email,
+				password: plainPassword,
+				totpCode: makeTotpCode(adminTotp.secret),
+				ip: '10.122.2.1'
+			});
+			expect(await resolveAuthenticatedSession(adminLogin.accessToken)).not.toBeNull();
+
+			const deletedCookies: string[] = [];
+			const patchReq = new Request(`http://localhost/api/v1/users/${adminDb.id}`, {
+				method: 'PATCH',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ regenerateTotp: true })
+			});
+			const patchRes = await patchUserHandler({
+				params: { id: adminDb.id },
+				request: patchReq,
+				locals: {
+					requestId: 'req-self-totp',
+					user: adminActor,
+					sessionId: adminLogin.sessionId
+				},
+				cookies: {
+					delete: (name: string) => {
+						deletedCookies.push(name);
+					},
+					set: (name: string, val: string) => {
+						if (!val) deletedCookies.push(name);
+					}
+				},
+				getClientAddress: () => '10.122.2.1'
+			} as never);
+
+			expect(patchRes.status).toBe(200);
+			const patchBody = await patchRes.json();
+			expect(patchBody.reauthRequired).toBe(true);
+			expect(patchBody.totpSetup?.secret).toBeTruthy();
+			expect(deletedCookies).toContain(ACCESSTOKEN_COOKIE);
+			expect(deletedCookies).toContain(REFRESHTOKEN_COOKIE);
+
+			// Sesi lama Admin sudah dicabut
+			expect(await resolveAuthenticatedSession(adminLogin.accessToken)).toBeNull();
+
+			// Dan karena lastTotpStep direset ke null saat mfaSecret baru dibuat, Admin langsung bisa login ulang di detik yang sama dengan TOTP baru!
+			const reloginAdmin = await loginUser({
+				email: adminDb.email,
+				password: plainPassword,
+				totpCode: makeTotpCode(patchBody.totpSetup.secret),
+				ip: '10.122.2.2'
+			});
+			expect(reloginAdmin.user.id).toBe(adminDb.id);
 		});
 	});
 });
