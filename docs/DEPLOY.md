@@ -30,8 +30,9 @@ Volume persisten yang menjaga data tetap aman saat kontainer dibuat ulang (`--fo
    - `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` (**wajib diisi**; `docker-compose.yml` menggunakan validasi `${VAR:?pesan}` tanpa nilai bawaan `"postgres"` dan akan menolak menyala bila salah satu kosong).
    - `JWT_ACCESS_SECRET` (wajib, minimal 32 karakter acak).
    - `EVIDENCE_SIGNING_SECRET` (wajib, minimal 32 karakter acak, terpisah dari kunci JWT).
-   - `CORS_ALLOWED_ORIGINS` (daftar origin terpisah koma tanpa wildcard `*`, mis. `https://localhost,capacitor://localhost`).
-   - `CADDY_SITE_ADDRESS` (opsional: biarkan kosong atau `:80` untuk akses lokal di mesin yang sama via `http://localhost`, atau isi sesuai opsi HTTPS di Bagian 6).
+	- `CORS_ALLOWED_ORIGINS` (daftar origin terpisah koma tanpa wildcard `*`, mis. `https://localhost,capacitor://localhost`).
+	- `ADDRESS_HEADER=x-forwarded-for` dan `XFF_DEPTH=1` (kedalaman proxy terpercaya di depan `app`; bawaan `1` untuk Caddy saja, naikkan ke `2` bila ada Cloudflare/Nginx/ALB tambahan di depan Caddy).
+	- `CADDY_SITE_ADDRESS` (opsional: biarkan kosong atau `:80` untuk akses lokal di mesin yang sama via `http://localhost`, atau isi sesuai opsi HTTPS di Bagian 6).
 3. Bangun dan jalankan seluruh stack:
    ```bash
    docker compose up -d --build
@@ -50,14 +51,56 @@ Volume persisten yang menjaga data tetap aman saat kontainer dibuat ulang (`--fo
    - Catat _password_ dan daftarkan _TOTP Base32 Secret_ ke aplikasi autentikator (Google Authenticator / Aegis / 2FAS), lalu masuk ke `/admin`.
    - Untuk membuat akun uji `OFFICER` atau `BORROWER`, masuk ke `/admin/users` sebagai Admin lalu tambahkan pengguna baru dari antarmuka web.
 
-## 4. Alur Pembaruan Aplikasi
+## 4. Alur Pembaruan Aplikasi (Tanpa Jendela Terkunci MFA Admin)
 
+> **Penting:** Jangan langsung menjalankan `docker compose up -d --build app` sebelum memverifikasi pra-cek data dan menjalankan pendaftaran TOTP Admin melalui `docker compose run --rm`. Sejak Batch C, login `ADMIN` bersifat *fail-closed* (wajib memiliki `mfaSecret`), sehingga mengganti kontainer `app` sebelum mendaftarkan TOTP akan mengunci Admin yang belum memiliki TOTP.
+
+Jalankan urutan pembaruan berikut secara berurutan:
+
+### Langkah 1 — Backup Database & Volume Foto Bukti
 ```bash
-git pull origin main
-docker compose up -d --build app
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > backup_$(date +%F_%H%M%S).dump
+docker run --rm -v itam_evidence_data:/data -v "$(pwd)":/backup alpine tar czf /backup/evidence_$(date +%F_%H%M%S).tar.gz -C /data .
 ```
 
-_(Kontainer `app` yang baru otomatis menjalankan `npx prisma migrate deploy` sebelum menyalakan server Node, sementara data di volume `pgdata` dan `evidence_data` tetap utuh)._
+### Langkah 2 — Pra-cek Data Duplikat Sebelum Migrasi Indeks Unik Parsial
+Pastikan ketiga kueri berikut mengembalikan **0 baris** sebelum menjalankan migrasi:
+```bash
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+-- 1. Cek duplikat LoanItem aktif pada satu Asset
+SELECT "assetId", COUNT(*) FROM "LoanItem" WHERE "returnedAt" IS NULL GROUP BY "assetId" HAVING COUNT(*) > 1;
+-- 2. Cek duplikat pemakaian checkoutEvidenceId / returnEvidenceId
+SELECT "checkoutEvidenceId", COUNT(*) FROM "LoanItem" WHERE "checkoutEvidenceId" IS NOT NULL GROUP BY "checkoutEvidenceId" HAVING COUNT(*) > 1;
+SELECT "returnEvidenceId", COUNT(*) FROM "LoanItem" WHERE "returnEvidenceId" IS NOT NULL GROUP BY "returnEvidenceId" HAVING COUNT(*) > 1;
+-- 3. Cek duplikat Shift berstatus OPEN per petugas
+SELECT "userId", COUNT(*) FROM "Shift" WHERE "status" = 'OPEN' GROUP BY "userId" HAVING COUNT(*) > 1;
+SQL
+```
+
+### Langkah 3 — Tarik Kode & Bangun Image Baru (Kontainer Lama Tetap Jalan)
+```bash
+git pull origin main
+docker compose build app
+```
+
+### Langkah 4 — Jalankan Migrasi Database Memakai Image Baru
+```bash
+docker compose run --rm --no-deps app npx prisma migrate deploy
+```
+
+### Langkah 5 — Bootstrap TOTP untuk Akun ADMIN yang Belum Punya `mfaSecret`
+```bash
+docker compose run --rm --no-deps app node scripts/enroll-admin-totp.mjs --all-missing
+```
+- Skrip `scripts/enroll-admin-totp.mjs` disalin ke stage `runner` pada `Dockerfile` dan hanya memakai dependensi produksi (`@prisma/client`, `otpauth`, `qrcode`), tanpa `devDependencies`.
+- Bila ada akun `ADMIN` aktif yang belum memiliki `mfaSecret`, skrip mencetak **Base32 Secret**, **OTPAuth URI**, dan **QR ASCII** satu kali **hanya ke terminal (stdout)** — rahasia TOTP tidak pernah ditulis ke `AuditLog` maupun log aplikasi Pino.
+- Pindai QR/secret tersebut ke aplikasi autentikator Admin sebelum lanjut ke Langkah 6.
+
+### Langkah 6 — Aktifkan Kontainer Baru & Verifikasi Kesehatan
+```bash
+docker compose up -d app caddy
+curl -fsS http://localhost/api/v1/health
+```
 
 ## 5. Backup dan Restore
 
