@@ -18,7 +18,13 @@ export const syncOperationItemSchema = z.object({
 		.min(4, 'clientOpId wajib diisi untuk setiap operasi sinkronisasi (BR-14).')
 		.max(120),
 	type: syncOperationTypeSchema,
-	clientCreatedAt: z.string().datetime({ offset: true }).or(z.string().min(10)),
+	clientCreatedAt: z
+		.string()
+		.trim()
+		.min(10, 'clientCreatedAt wajib diisi.')
+		.refine((val) => !Number.isNaN(Date.parse(val)), {
+			message: 'Waktu operasi perangkat (clientCreatedAt) harus berupa format tanggal ISO yang valid.'
+		}),
 	payload: z.record(z.unknown())
 });
 

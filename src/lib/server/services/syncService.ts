@@ -4,6 +4,7 @@ import { prisma } from '$lib/server/db';
 import { writeAuditLog, type DbTx } from '$lib/server/audit';
 import { lockSyncOp } from '$lib/server/locks';
 import type { PolicyUser } from '$lib/server/policy';
+import { DEFAULT_RISK_CONFIG } from '$lib/server/risk';
 import { AppError, type ErrorCode } from '$lib/shared/errors';
 import { createLoanSchema, returnLoanItemSchema } from '$lib/shared/schemas/loan';
 import {
@@ -22,6 +23,8 @@ const CONFLICT_ERROR_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
 	'ALREADY_BORROWED_CONFLICT',
 	'INVALID_STATUS_TRANSITION'
 ]);
+
+const MAX_CLIENT_FUTURE_SKEW_MS = DEFAULT_RISK_CONFIG.futureToleranceSec * 1000; // 60 detik toleransi jam perangkat lebih cepat
 
 export interface SyncOperationResultItem {
 	clientOpId: string;
@@ -140,14 +143,29 @@ async function executeSingleOperation(
 							}
 						}
 
-						if (effectiveLoanStartedAt.getTime() > clientCreatedAt.getTime()) {
+						let effectiveReturnCapturedAt = clientCreatedAt;
+						if (evidenceIdCandidate) {
+							const returnEv = await tx.evidence.findUnique({
+								where: { id: evidenceIdCandidate },
+								select: { takenAtDevice: true }
+							});
+							if (returnEv) {
+								const maxBoundedByEvidenceMs =
+									returnEv.takenAtDevice.getTime() + MAX_CLIENT_FUTURE_SKEW_MS;
+								if (maxBoundedByEvidenceMs < effectiveReturnCapturedAt.getTime()) {
+									effectiveReturnCapturedAt = new Date(maxBoundedByEvidenceMs);
+								}
+							}
+						}
+
+						if (effectiveLoanStartedAt.getTime() > effectiveReturnCapturedAt.getTime()) {
 							throw new AppError(
 								'INVALID_STATUS_TRANSITION',
 								'Peminjaman aktif saat ini dibuat setelah waktu pencatatan pengembalian offline sehingga tidak boleh ditutup.',
 								{
 									activeLoanId: activeLoanItem.loanId,
 									loanStartedAt: effectiveLoanStartedAt.toISOString(),
-									returnClientCreatedAt: clientCreatedAt.toISOString()
+									returnClientCreatedAt: effectiveReturnCapturedAt.toISOString()
 								},
 								409
 							);
@@ -402,6 +420,8 @@ async function processSingleSyncOperationWithLock(
 	actor: PolicyUser,
 	op: SyncOperationItemInput,
 	clientCreatedAt: Date,
+	isClientTimestampInvalidOrFuture: boolean,
+	serverReceivedAt: Date,
 	ip?: string,
 	dbClient: PrismaClient = prisma
 ): Promise<SyncOperationResultItem> {
@@ -418,6 +438,18 @@ async function processSingleSyncOperationWithLock(
 
 				if (existingSyncOp) {
 					return buildReplayOrHijackResult(existingSyncOp, actor.id, op.type);
+				}
+
+				if (isClientTimestampInvalidOrFuture) {
+					throw new AppError(
+						'VALIDATION_ERROR',
+						'Waktu operasi perangkat (clientCreatedAt) tidak valid atau melampaui waktu server melebihi batas toleransi selisih jam 60 detik.',
+						{
+							clientCreatedAt: op.clientCreatedAt,
+							serverReceivedAt: serverReceivedAt.toISOString(),
+							maxFutureSkewSec: DEFAULT_RISK_CONFIG.futureToleranceSec
+						}
+					);
 				}
 
 				// 3. Eksekusi operasi domain & catat SyncOperation ACCEPTED di dalam transaksi lockTx yang sama (1 koneksi)
@@ -490,20 +522,33 @@ export async function processSyncBatch(
 		}
 	});
 
-	// Bagian 10.2: Server memproses operasi per pengguna berdasarkan clientCreatedAt
+	const serverReceivedAt = new Date();
+	const serverNowMs = serverReceivedAt.getTime();
+
+	// Bagian 10.2: Server memproses operasi per pengguna berdasarkan clientCreatedAt,
+	// menolak timestamp rusak / masa depan > +60 detik, dan menjepit (clamp) clientCreatedAt <= waktu server (#5)
 	const indexedOps = input.operations.map((op, index) => {
 		const parsedDate = new Date(op.clientCreatedAt);
-		const timestamp = Number.isNaN(parsedDate.getTime()) ? Date.now() : parsedDate.getTime();
+		const rawMs = parsedDate.getTime();
+		const isInvalid = Number.isNaN(rawMs);
+		const isBeyondFutureSkew = !isInvalid && rawMs - serverNowMs > MAX_CLIENT_FUTURE_SKEW_MS;
+		const clampedDate = isInvalid
+			? serverReceivedAt
+			: rawMs > serverNowMs
+				? serverReceivedAt
+				: parsedDate;
+
 		return {
 			op,
 			index,
-			clientCreatedAt: Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate,
-			timestamp
+			clientCreatedAt: clampedDate,
+			isClientTimestampInvalidOrFuture: isInvalid || isBeyondFutureSkew,
+			sortTimestamp: isInvalid ? serverNowMs : rawMs
 		};
 	});
 
 	indexedOps.sort((a, b) => {
-		if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+		if (a.sortTimestamp !== b.sortTimestamp) return a.sortTimestamp - b.sortTimestamp;
 		return a.index - b.index;
 	});
 
@@ -514,6 +559,8 @@ export async function processSyncBatch(
 			actor,
 			entry.op,
 			entry.clientCreatedAt,
+			entry.isClientTimestampInvalidOrFuture,
+			serverReceivedAt,
 			ip,
 			dbClient
 		);

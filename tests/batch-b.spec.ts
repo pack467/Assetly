@@ -37,6 +37,7 @@ import {
 	getActiveOutstandingLoanItems
 } from '../src/lib/server/services/shiftService';
 import { processSyncBatch } from '../src/lib/server/services/syncService';
+import { syncBatchRequestSchema } from '../src/lib/shared/schemas/sync';
 
 const VALID_JPEG_BUFFER = Buffer.from([
 	0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48,
@@ -1315,6 +1316,117 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 			expect(markerA).toBe(`SUPERSEDED-${idA}`);
 			expect(markerB).toBe(`SUPERSEDED-${idB}`);
 			expect(markerA).not.toBe(markerB);
+		});
+	});
+
+	describe('12. Validasi, Toleransi Skew 60 Detik, & Penjepitan clientCreatedAt ke Waktu Server (#5 Verifikasi)', () => {
+		it('menolak clientCreatedAt rusak atau di masa depan (> +60d) serta mencegah bypass #5 dengan memalsukan clientCreatedAt saat memakai bukti foto lama', async () => {
+			// A. Skema menolak clientCreatedAt yang bukan tanggal valid (tidak diam-diam menjadi Date.now())
+			const badDateParse = syncBatchRequestSchema.safeParse({
+				operations: [
+					{
+						clientOpId: `op-bad-date-${randomUUID()}`,
+						type: 'SHIFT_OPEN',
+						clientCreatedAt: 'bukan-tanggal-iso-valid',
+						payload: {}
+					}
+				]
+			});
+			expect(badDateParse.success).toBe(false);
+
+			// B. Siapkan skenario #5: Pinjaman A selesai, lalu Pinjaman B aktif
+			const asset = await mintAsset('Kamera Anti-Spoof clientCreatedAt #5');
+			const evOutA = await mintEvidence(borrowerA, 'CHECKOUT');
+			const loanA = await createLoan(borrowerA, {
+				assetId: asset.id,
+				evidenceId: evOutA.id,
+				purpose: 'Pinjaman Awal Anti-Spoof #5',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString()
+			});
+
+			// Foto pengembalian offline petugas diambil jauh di masa lalu (3 menit sebelum Pinjaman B dibuat)
+			const staleTakenAt = new Date(Date.now() - 180_000).toISOString();
+			const evStaleOfficer = await uploadEvidence(officerActor, {
+				meta: {
+					purpose: 'RETURN',
+					captureSource: 'CAMERA',
+					takenAtDevice: staleTakenAt,
+					uploadedAtDevice: new Date().toISOString(),
+					gpsAvailable: true,
+					latitude: -6.2,
+					longitude: 106.8166,
+					accuracyM: 8,
+					isMockLocation: false,
+					locationId: testLocationId
+				},
+				fileBuffer: VALID_JPEG_BUFFER
+			});
+
+			const evRetOnlineA = await mintEvidence(borrowerA, 'RETURN');
+			await returnLoanItem(borrowerA, loanA.loan.items[0].id, {
+				returnCondition: 'NORMAL',
+				evidenceId: evRetOnlineA.id
+			});
+
+			const evOutB = await mintEvidence(borrowerB, 'CHECKOUT');
+			const loanB = await createLoan(borrowerB, {
+				assetId: asset.id,
+				evidenceId: evOutB.id,
+				purpose: 'Pinjaman Baru Borrower B Anti-Spoof #5',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString()
+			});
+
+			// C. Percobaan bypass 1: Klien memalsukan clientCreatedAt ke masa depan (+1 jam)
+			const evFutureAttempt = await mintEvidence(officerActor, 'RETURN');
+			const futureSpoofRes = await processSyncBatch(officerActor, {
+				operations: [
+					{
+						clientOpId: `op-future-spoof-${randomUUID()}`,
+						type: 'LOAN_RETURN',
+						clientCreatedAt: new Date(Date.now() + 3600_000).toISOString(),
+						payload: {
+							assetId: asset.id,
+							returnCondition: 'NORMAL',
+							evidenceId: evFutureAttempt.id
+						}
+					}
+				]
+			});
+			expect(futureSpoofRes.results[0].status).toBe('REJECTED');
+			expect(futureSpoofRes.results[0].code).toBe('VALIDATION_ERROR');
+
+			// D. Percobaan bypass 2: Klien memalsukan clientCreatedAt = sekarang (dalam batas skew), tetapi foto bukti diambil 3 menit sebelum Loan B lahir
+			const nowSpoofWithOldPhoto = await processSyncBatch(officerActor, {
+				operations: [
+					{
+						clientOpId: `op-now-spoof-old-ev-${randomUUID()}`,
+						type: 'LOAN_RETURN',
+						clientCreatedAt: new Date().toISOString(),
+						payload: {
+							assetId: asset.id,
+							returnCondition: 'NORMAL',
+							evidenceId: evStaleOfficer.evidence.id
+						}
+					}
+				]
+			});
+			expect(nowSpoofWithOldPhoto.results[0].status).toBe('CONFLICT');
+			expect(nowSpoofWithOldPhoto.results[0].code).toBe('INVALID_STATUS_TRANSITION');
+
+			// Pinjaman B wajib tetap utuh ACTIVE & barang tetap BORROWED
+			const freshLoanB = await prisma.loan.findUniqueOrThrow({
+				where: { id: loanB.loan.id },
+				include: { items: true }
+			});
+			expect(freshLoanB.status).toBe('ACTIVE');
+			expect(freshLoanB.items[0].returnedAt).toBeNull();
+
+			// Bersihkan Loan B
+			const evCleanB = await mintEvidence(borrowerB, 'RETURN');
+			await returnLoanItem(borrowerB, loanB.loan.items[0].id, {
+				returnCondition: 'NORMAL',
+				evidenceId: evCleanB.id
+			});
 		});
 	});
 });
