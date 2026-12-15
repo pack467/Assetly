@@ -39,6 +39,13 @@
 		returnEvidence: LoanEvidence | null;
 	}
 
+	interface LoanHandoverSummary {
+		id: string;
+		documentNo: string | null;
+		giverConfirmedAt: string | null;
+		receiverConfirmedAt: string | null;
+	}
+
 	interface LoanRecord {
 		id: string;
 		purpose: string;
@@ -51,6 +58,7 @@
 		rejectedReason: string | null;
 		borrower: { id: string; name: string; email: string };
 		items: LoanItemRecord[];
+		handovers?: LoanHandoverSummary[];
 	}
 
 	let loans = $state<LoanRecord[]>([]);
@@ -249,6 +257,20 @@
 								{loan.purposeNote ? ` (${loan.purposeNote})` : ''} · Rencana kembali:
 								<strong>{new Date(loan.expectedReturnAt).toLocaleString('id-ID')}</strong>
 							</div>
+							{#if loan.handovers && loan.handovers.some((h) => h.documentNo && !h.documentNo.startsWith('SUPERSEDED-') && h.giverConfirmedAt && h.receiverConfirmedAt)}
+								<div class="mt-2 flex flex-wrap gap-2">
+									{#each loan.handovers.filter((h) => h.documentNo && !h.documentNo.startsWith('SUPERSEDED-') && h.giverConfirmedAt && h.receiverConfirmedAt) as ho (ho.id)}
+										<a
+											href={`/api/v1/handovers/${encodeURIComponent(ho.id)}/document?download=1`}
+											target="_blank"
+											rel="noreferrer"
+											class="inline-flex items-center rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+										>
+											Unduh Berita Acara PDF ({ho.documentNo})
+										</a>
+									{/each}
+								</div>
+							{/if}
 						</div>
 
 						{#if loan.status === 'PENDING_APPROVAL'}

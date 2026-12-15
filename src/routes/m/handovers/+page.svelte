@@ -67,6 +67,40 @@
 	let errorMsg = $state('');
 	let successMsg = $state('');
 	let queuedMsg = $state('');
+	let downloadingDocId = $state<string | null>(null);
+
+	async function handleDownloadBeritaAcara(ho: HandoverRecord) {
+		if (!ho.documentNo) return;
+		errorMsg = '';
+		downloadingDocId = ho.id;
+		try {
+			const res = await mobileApi.get(
+				`/api/v1/handovers/${encodeURIComponent(ho.id)}/document?download=1`
+			);
+			if (!res.ok) {
+				const errJson = await res.json().catch(() => ({}));
+				errorMsg = formatFriendlyErrorMessage(
+					errJson,
+					'Gagal mengunduh Berita Acara PDF serah terima.'
+				);
+				return;
+			}
+			const blob = await res.blob();
+			const blobUrl = URL.createObjectURL(blob);
+			const link = document.createElement('a');
+			link.href = blobUrl;
+			link.download = `${ho.documentNo}.pdf`;
+			document.body.appendChild(link);
+			link.click();
+			link.remove();
+			setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+		} catch {
+			errorMsg =
+				'Tidak dapat mengunduh Berita Acara PDF saat offline. Pastikan HP terhubung ke internet.';
+		} finally {
+			downloadingDocId = null;
+		}
+	}
 
 	// Form buat serah terima baru
 	let showCreateForm = $state(false);
@@ -682,6 +716,19 @@
 							class="w-full rounded-xl bg-emerald-600 py-3.5 text-sm font-extrabold text-white active:bg-emerald-700"
 						>
 							KONFIRMASI SEBAGAI {canConfirmAsGiver ? 'PEMBERI' : 'PENERIMA'}
+						</button>
+					{/if}
+
+					{#if ho.isConfirmed && ho.documentNo}
+						<button
+							type="button"
+							disabled={downloadingDocId === ho.id}
+							onclick={() => handleDownloadBeritaAcara(ho)}
+							class="w-full rounded-xl border border-slate-900 bg-white py-3 text-xs font-extrabold text-slate-900 active:bg-slate-50 disabled:opacity-50"
+						>
+							{downloadingDocId === ho.id
+								? 'Menyiapkan PDF...'
+								: `UNDUH BERITA ACARA PDF (${ho.documentNo})`}
 						</button>
 					{/if}
 				</div>

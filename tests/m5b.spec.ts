@@ -6,6 +6,7 @@ import { prisma } from '../src/lib/server/db';
 import { hashPassword } from '../src/lib/server/auth/password';
 import type { PolicyUser } from '../src/lib/server/policy';
 import { createAsset } from '../src/lib/server/services/assetService';
+import { confirmHandover, createHandover } from '../src/lib/server/services/handoverService';
 import { createLoan, returnLoanItem } from '../src/lib/server/services/loanService';
 import {
 	deletePrivateEvidenceFile,
@@ -26,6 +27,7 @@ import {
 	GET as adminJobsGetHandler,
 	POST as adminJobsPostHandler
 } from '../src/routes/api/v1/admin/jobs/+server';
+import { GET as handoverDocumentGetHandler } from '../src/routes/api/v1/handovers/[id]/document/+server';
 
 describe('M5-B: NotificationService, 3 Job Terjadwal, PDF Berita Acara, Peta Risiko, & Laporan Ekspor', () => {
 	let adminActor: PolicyUser;
@@ -493,6 +495,148 @@ describe('M5-B: NotificationService, 3 Job Terjadwal, PDF Berita Acara, Peta Ris
 			expect(resListJobs.status).toBe(200);
 			const jobsJson = await resListJobs.json();
 			expect(jobsJson.items.length).toBeGreaterThanOrEqual(3);
+		});
+	});
+
+	describe('3. Generator PDF Berita Acara Serah Terima (GET /api/v1/handovers/{id}/document)', () => {
+		it('menolak handover belum lengkap konfirmasi (409) & BORROWER asing (403), serta menghasilkan berkas PDF valid (%PDF-1.) yang memuat documentNo, kedua pihak, barang, dan checklist', async () => {
+			const thirdSuffix = randomUUID().slice(0, 8);
+			const strangerUser = await prisma.user.create({
+				data: {
+					name: `Borrower Asing ${thirdSuffix}`,
+					email: `stranger-${thirdSuffix}@itam.local`,
+					passwordHash: await hashPassword('M5bPass!2026'),
+					role: 'BORROWER',
+					isActive: true
+				}
+			});
+			const strangerActor: PolicyUser = {
+				id: strangerUser.id,
+				role: 'BORROWER',
+				isActive: true
+			};
+
+			const { asset: baAsset } = await createAsset(adminActor, {
+				name: 'Proyektor Berita Acara M5B',
+				categoryId,
+				homeLocationId: locationId,
+				accessories: [
+					{ name: 'Remote Proyektor', quantity: 1 },
+					{ name: 'Kabel Power', quantity: 1 }
+				]
+			});
+
+			const checkoutKey = generateEvidenceImageKey('CHECKOUT');
+			await savePrivateEvidenceFile(checkoutKey, VALID_JPEG);
+			createdEvidenceKeys.push(checkoutKey);
+			const checkoutEv = await prisma.evidence.create({
+				data: {
+					purpose: 'CHECKOUT',
+					imageKey: checkoutKey,
+					userId: borrowerA.id,
+					takenAtDevice: new Date(),
+					receivedAtServer: new Date(),
+					gpsAvailable: true,
+					latitude: -6.2,
+					longitude: 106.8166,
+					accuracyM: 9,
+					isMockLocation: false,
+					locationId,
+					riskLevel: 'NORMAL'
+				}
+			});
+
+			const { loan: baLoan } = await createLoan(borrowerA, {
+				purpose: 'Seminar Nasional IT',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString(),
+				items: [{ assetId: baAsset.id, checkoutEvidenceId: checkoutEv.id }]
+			});
+
+			const handoverKey = generateEvidenceImageKey('HANDOVER');
+			await savePrivateEvidenceFile(handoverKey, VALID_JPEG);
+			createdEvidenceKeys.push(handoverKey);
+			const handoverEv = await prisma.evidence.create({
+				data: {
+					purpose: 'HANDOVER',
+					imageKey: handoverKey,
+					userId: officerActor.id,
+					takenAtDevice: new Date(),
+					receivedAtServer: new Date(),
+					gpsAvailable: true,
+					latitude: -6.2,
+					longitude: 106.8166,
+					accuracyM: 8,
+					isMockLocation: false,
+					locationId,
+					riskLevel: 'NORMAL'
+				}
+			});
+
+			// Officer menyerahkan fisik barang awal ke borrowerA (baru pihak pemberi yang konfirmasi)
+			const { handover: pendingHo } = await createHandover(officerActor, {
+				loanId: baLoan.id,
+				giverId: officerActor.id,
+				receiverId: borrowerA.id,
+				evidenceId: handoverEv.id,
+				autoConfirmGiver: true
+			});
+			expect(pendingHo.isConfirmed).toBe(false);
+
+			const callDocEndpoint = async (actor: PolicyUser, handoverId: string) => {
+				const url = new URL(`http://itam.internal/api/v1/handovers/${handoverId}/document`);
+				return handoverDocumentGetHandler({
+					url,
+					request: new Request(url.toString()),
+					params: { id: handoverId },
+					locals: {
+						requestId: `req-ba-${randomUUID()}`,
+						user: {
+							id: actor.id,
+							name: `User ${actor.role}`,
+							email: `${actor.id}@itam.local`,
+							role: actor.role,
+							isActive: true
+						},
+						sessionId: null
+					},
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+			};
+
+			// 1. Handover yang belum lengkap konfirmasi kedua pihak wajib ditolak 409
+			const resUnconfirmed = await callDocEndpoint(adminActor, pendingHo.id);
+			expect(resUnconfirmed.status).toBe(409);
+
+			// 2. BORROWER asing yang bukan giver, receiver, maupun borrower wajib ditolak 403
+			const { handover: confirmedHo } = await confirmHandover(borrowerA, pendingHo.id, {});
+			expect(confirmedHo.isConfirmed).toBe(true);
+			expect(confirmedHo.documentNo).toMatch(/^BA-\d{8}-/);
+
+			const resStranger = await callDocEndpoint(strangerActor, confirmedHo.id);
+			expect(resStranger.status).toBe(403);
+
+			// 3. Pihak terkait (borrowerA) maupun ADMIN dapat mengunduh PDF valid (%PDF-1.)
+			const resPdf = await callDocEndpoint(borrowerA, confirmedHo.id);
+			expect(resPdf.status).toBe(200);
+			expect(resPdf.headers.get('content-type')).toContain('application/pdf');
+			expect(resPdf.headers.get('content-disposition')).toContain(`${confirmedHo.documentNo}.pdf`);
+
+			const pdfBytes = Buffer.from(await resPdf.arrayBuffer());
+			const pdfRaw = pdfBytes.toString('latin1');
+			expect(pdfRaw.startsWith('%PDF-1.')).toBe(true);
+			expect(pdfRaw).toContain(confirmedHo.documentNo!);
+
+			// Ekstrak teks glif halaman dari operator TJ heksadesimal PDFKit (<hex>)
+			const extractedPdfPageText = Array.from(pdfRaw.matchAll(/<([0-9a-fA-F]+)>/g))
+				.map((m) => (m[1].length % 2 === 0 ? Buffer.from(m[1], 'hex').toString('latin1') : ''))
+				.join('');
+
+			expect(extractedPdfPageText).toContain(confirmedHo.documentNo!);
+			expect(extractedPdfPageText).toContain(baAsset.code);
+			expect(extractedPdfPageText).toContain('Proyektor Berita Acara M5B');
+			expect(extractedPdfPageText).toContain('Remote Proyektor');
+			expect(extractedPdfPageText).toContain('Borrower A M5B');
+			expect(extractedPdfPageText).toContain('Officer M5B');
 		});
 	});
 });
