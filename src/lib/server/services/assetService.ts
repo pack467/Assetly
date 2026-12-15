@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import QRCode from 'qrcode';
 import type { AssetStatus, Prisma } from '@prisma/client';
 import { prisma } from '$lib/server/db';
@@ -34,19 +34,24 @@ export async function generateQrSvg(qrToken: string): Promise<string> {
 	});
 }
 
-export async function generateNextAssetCode(tx: DbTx): Promise<string> {
-	// Kunci advisory tingkat transaksi (L1) agar pembangkitan kode otomatis AST-XXXX bebas tabrakan pada pembuatan/impor paralel
+export async function generateNextAssetCodesBatch(tx: DbTx, count: number): Promise<string[]> {
+	if (count <= 0) return [];
+
+	// Kunci advisory tingkat transaksi (L1) satu kali untuk seluruh alokasi kode batch (T-05)
 	await lockGlobalGuard(tx, 'asset_code_seq');
 
-	const latest = await tx.asset.findMany({
-		where: { code: { startsWith: 'AST-' } },
-		select: { code: true },
-		orderBy: { createdAt: 'desc' },
-		take: 200
-	});
+	const [existingCodes, totalCount] = await Promise.all([
+		tx.asset.findMany({
+			where: { code: { startsWith: 'AST-' } },
+			select: { code: true }
+		}),
+		tx.asset.count()
+	]);
 
+	const usedCodeSet = new Set<string>();
 	let maxNumber = 0;
-	for (const row of latest) {
+	for (const row of existingCodes) {
+		usedCodeSet.add(row.code.toUpperCase());
 		const match = /^AST-(\d+)$/i.exec(row.code);
 		if (match) {
 			const num = parseInt(match[1], 10);
@@ -54,15 +59,24 @@ export async function generateNextAssetCode(tx: DbTx): Promise<string> {
 		}
 	}
 
-	const totalCount = await tx.asset.count();
 	let candidateNum = Math.max(maxNumber + 1, totalCount + 1);
+	const allocated: string[] = [];
 
-	while (true) {
+	while (allocated.length < count) {
 		const candidate = `AST-${String(candidateNum).padStart(4, '0')}`;
-		const exists = await tx.asset.findUnique({ where: { code: candidate } });
-		if (!exists) return candidate;
 		candidateNum += 1;
+		if (!usedCodeSet.has(candidate)) {
+			usedCodeSet.add(candidate);
+			allocated.push(candidate);
+		}
 	}
+
+	return allocated;
+}
+
+export async function generateNextAssetCode(tx: DbTx): Promise<string> {
+	const [code] = await generateNextAssetCodesBatch(tx, 1);
+	return code;
 }
 
 export function computeAllowedActionsForAsset(
@@ -1149,65 +1163,81 @@ export async function importAssetsFromCsv(
 		};
 	}
 
-	// Mode commit: tulis baris valid ke database dalam satu transaksi + AuditLog
+	// Mode commit: alokasikan seluruh kode AST-XXXX satu kali di memori dan tulis batch secara transaksional + AuditLog (T-05)
+	const CSV_IMPORT_TX_OPTIONS = {
+		maxWait: DEFAULT_TX_OPTIONS.maxWait,
+		timeout: 60_000
+	} as const;
+	const IMPORT_BATCH_CHUNK_SIZE = 100;
+
 	const createdAssets = await prisma.$transaction(async (tx) => {
-		const results = [];
-		for (const row of validRows) {
-			const code = await generateNextAssetCode(tx);
-			const qrToken = generateRandomQrToken();
-			const cat = categories.find((c) => c.id === row.categoryId);
+		const allocatedCodes = await generateNextAssetCodesBatch(tx, validRows.length);
+		const categoryMapById = new Map(categories.map((c) => [c.id, c]));
+		const nowMs = Date.now();
+
+		const preparedAssets = validRows.map((row, idx) => {
+			const cat = categoryMapById.get(row.categoryId!);
 			const nextMaintenanceAt = cat?.maintenanceIntervalDays
-				? new Date(Date.now() + cat.maintenanceIntervalDays * 86400_000)
+				? new Date(nowMs + cat.maintenanceIntervalDays * 86400_000)
 				: null;
 
-			const created = await tx.asset.create({
+			return {
+				rowNumber: row.rowNumber,
 				data: {
-					code,
-					qrToken,
+					id: randomUUID(),
+					code: allocatedCodes[idx],
+					qrToken: generateRandomQrToken(),
 					name: row.name,
 					categoryId: row.categoryId!,
 					serialNumber: row.serialNumber,
-					status: 'AVAILABLE',
+					status: 'AVAILABLE' as const,
 					homeLocationId: row.homeLocationId,
 					purchasedAt: row.purchasedAt ? new Date(row.purchasedAt) : null,
 					notes: row.notes,
 					nextMaintenanceAt
 				}
+			};
+		});
+
+		for (let offset = 0; offset < preparedAssets.length; offset += IMPORT_BATCH_CHUNK_SIZE) {
+			const chunk = preparedAssets.slice(offset, offset + IMPORT_BATCH_CHUNK_SIZE);
+			await tx.asset.createMany({
+				data: chunk.map((entry) => entry.data)
 			});
 
-			await writeAuditLog(tx, {
-				actorId: adminActor.id,
-				action: 'ASSET_CREATED_VIA_IMPORT',
-				entityType: 'Asset',
-				entityId: created.id,
-				after: {
-					code: created.code,
-					name: created.name,
-					serialNumber: created.serialNumber,
-					rowNumber: row.rowNumber
-				},
-				ip: ip ?? null
+			await tx.auditLog.createMany({
+				data: chunk.map((entry) => ({
+					actorId: adminActor.id,
+					action: 'ASSET_CREATED_VIA_IMPORT',
+					entityType: 'Asset',
+					entityId: entry.data.id,
+					after: {
+						code: entry.data.code,
+						name: entry.data.name,
+						serialNumber: entry.data.serialNumber,
+						rowNumber: entry.rowNumber
+					},
+					ip: ip ?? null
+				}))
 			});
-
-			results.push(created);
 		}
 
 		await writeAuditLog(tx, {
 			actorId: adminActor.id,
 			action: 'ASSET_CSV_IMPORTED',
 			entityType: 'AssetImport',
-			entityId: `import-${Date.now()}`,
+			entityId: `import-${nowMs}`,
 			after: {
 				totalRows: previewRows.length,
-				createdCount: results.length,
+				createdCount: preparedAssets.length,
 				skippedDuplicateCount: skippedRows.length,
 				failedCount: errors.length
 			},
 			ip: ip ?? null
 		});
 
-		return results;
-	});
+		return preparedAssets.map((entry) => entry.data);
+	}, CSV_IMPORT_TX_OPTIONS);
 
 	return {
 		mode: 'commit' as const,

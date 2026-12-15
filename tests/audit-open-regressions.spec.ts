@@ -525,11 +525,11 @@ describe('Regresi Temuan Audit Kritis & Tinggi yang Masih Terbuka (Wajib GAGAL s
 			resolve(process.cwd(), 'src/lib/server/services/assetService.ts'),
 			'utf8'
 		);
-		const commitBlock = assetServiceSrc.slice(
-			assetServiceSrc.indexOf('// Mode commit: tulis baris valid')
-		);
+		const commitIdx = assetServiceSrc.indexOf('// Mode commit:');
+		expect(commitIdx).toBeGreaterThan(0);
+		const commitBlock = assetServiceSrc.slice(commitIdx);
 		const hasExplicitTxOptionsOrBatching =
-			/DEFAULT_TX_OPTIONS|timeout\s*:/.test(commitBlock) ||
+			/CSV_IMPORT_TX_OPTIONS|DEFAULT_TX_OPTIONS|timeout\s*:/.test(commitBlock) &&
 			!/generateNextAssetCode\(tx\)/.test(commitBlock);
 
 		expect(hasExplicitTxOptionsOrBatching).toBe(true);
@@ -539,6 +539,8 @@ describe('Regresi Temuan Audit Kritis & Tinggi yang Masih Terbuka (Wajib GAGAL s
 			mode: 'commit'
 		});
 		expect(res.createdCount).toBe(350);
+		const uniqueCodes = new Set(res.createdAssets?.map((a) => a.code) ?? []);
+		expect(uniqueCodes.size).toBe(350);
 	});
 
 	it('[T-06] changeAssetSpecialStatus (mis. AVAILABLE -> LOST -> AVAILABLE) TIDAK boleh menimpa catatan master barang (Asset.notes)', async () => {
