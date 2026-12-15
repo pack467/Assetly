@@ -2,6 +2,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { mobileApi } from '$lib/client/api';
+	import { acquireSingleGpsPosition } from '$lib/client/geolocation';
 	import {
 		findCachedAssetByCodeOrQr,
 		getOfflineQueueStorage,
@@ -75,6 +76,7 @@
 	let latitude = $state<number | null>(null);
 	let longitude = $state<number | null>(null);
 	let accuracyM = $state<number | null>(null);
+	let isMockLocation = $state(false);
 	let gpsMessage = $state('Belum mengambil titik GPS.');
 
 	// State Kamera Bukti + Watermark (Hanya kamera langsung, tanpa galeri - BR-04)
@@ -107,48 +109,50 @@
 		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 	}
 
-	function acquireGpsOnce() {
-		if (!navigator.geolocation) {
-			gpsAvailable = false;
-			gpsMessage =
-				'GPS tidak didukung oleh browser ini. Silakan pilih Lokasi Resmi secara manual di bawah (BR-06).';
-			return;
-		}
-
+	async function acquireGpsOnce() {
 		gpsLoading = true;
 		gpsMessage = 'Mengambil koordinat GPS...';
 
-		navigator.geolocation.getCurrentPosition(
-			(pos) => {
-				gpsLoading = false;
-				gpsAvailable = true;
-				latitude = pos.coords.latitude;
-				longitude = pos.coords.longitude;
-				accuracyM = pos.coords.accuracy;
-				gpsMessage = `GPS Terkunci: ${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(accuracyM)} m)`;
+		const reading = await acquireSingleGpsPosition({
+			enableHighAccuracy: true,
+			timeout: 8000,
+			maximumAge: 30000
+		});
 
-				if (locations.length > 0 && latitude !== null && longitude !== null) {
-					const nearest = findNearestLocation(latitude, longitude, locations);
-					if (nearest && !selectedLocationId) {
-						selectedLocationId = nearest.location.id;
-					}
+		gpsLoading = false;
+
+		if (reading === null) {
+			gpsAvailable = false;
+			isMockLocation = false;
+			gpsMessage =
+				'GPS tidak didukung oleh perangkat/browser ini. Silakan pilih Lokasi Resmi secara manual di bawah (BR-06).';
+			return;
+		}
+
+		if (reading.gpsAvailable && reading.latitude !== null && reading.longitude !== null) {
+			gpsAvailable = true;
+			latitude = reading.latitude;
+			longitude = reading.longitude;
+			accuracyM = reading.accuracyM;
+			isMockLocation = reading.isMockLocation;
+			gpsMessage = `GPS Terkunci: ${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(accuracyM ?? 0)} m)`;
+
+			if (locations.length > 0) {
+				const nearest = findNearestLocation(latitude, longitude, locations);
+				if (nearest && !selectedLocationId) {
+					selectedLocationId = nearest.location.id;
 				}
-			},
-			() => {
-				gpsLoading = false;
-				gpsAvailable = false;
-				latitude = null;
-				longitude = null;
-				accuracyM = null;
-				gpsMessage =
-					'Sinyal GPS tidak terbaca / ditolak. Pekerjaan TIDAK diblokir — silakan pilih Lokasi Resmi secara manual di bawah (BR-06).';
-			},
-			{
-				enableHighAccuracy: true,
-				timeout: 8000,
-				maximumAge: 30000
 			}
-		);
+			return;
+		}
+
+		gpsAvailable = false;
+		latitude = null;
+		longitude = null;
+		accuracyM = null;
+		isMockLocation = false;
+		gpsMessage =
+			'Sinyal GPS tidak terbaca / ditolak. Pekerjaan TIDAK diblokir — silakan pilih Lokasi Resmi secara manual di bawah (BR-06).';
 	}
 
 	function applyLoadedAssetState(data: AssetScanPayload) {
@@ -393,7 +397,7 @@
 					latitude: gpsAvailable ? latitude : null,
 					longitude: gpsAvailable ? longitude : null,
 					accuracyM: gpsAvailable ? accuracyM : null,
-					isMockLocation: false,
+					isMockLocation,
 					locationId: selectedLocationId || null,
 					imageBase64: capturedDataUrl,
 					mimeType: 'image/jpeg'
@@ -492,7 +496,7 @@
 					latitude: gpsAvailable ? latitude : null,
 					longitude: gpsAvailable ? longitude : null,
 					accuracyM: gpsAvailable ? accuracyM : null,
-					isMockLocation: false,
+					isMockLocation,
 					locationId: selectedLocationId || null,
 					imageBase64: capturedDataUrl,
 					mimeType: 'image/jpeg'

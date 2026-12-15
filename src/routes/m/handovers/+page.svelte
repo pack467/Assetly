@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { mobileApi } from '$lib/client/api';
+	import { acquireSingleGpsPosition } from '$lib/client/geolocation';
 	import { getOfflineQueueStorage } from '$lib/client/offlineQueue';
 	import { enqueueOfflineOperation, syncPendingOperations } from '$lib/client/syncManager';
 	import { RoleLabels } from '$lib/shared/enums';
@@ -80,6 +81,7 @@
 	let latitude = $state<number | null>(null);
 	let longitude = $state<number | null>(null);
 	let accuracyM = $state<number | null>(null);
+	let isMockLocation = $state(false);
 	let gpsMessage = $state('Belum mengambil titik GPS.');
 
 	// Kamera bukti serah terima (opsional, hanya kamera langsung - BR-04)
@@ -90,48 +92,50 @@
 	let capturedDataUrl = $state<string | null>(null);
 	let capturedTakenAt = $state<string | null>(null);
 
-	function acquireGpsOnce() {
-		if (typeof navigator === 'undefined' || !navigator.geolocation) {
-			gpsAvailable = false;
-			gpsMessage =
-				'GPS tidak didukung oleh browser ini. Pilih Lokasi Serah Terima di bawah (BR-06).';
-			return;
-		}
-
+	async function acquireGpsOnce() {
 		gpsLoading = true;
 		gpsMessage = 'Mengambil koordinat GPS...';
 
-		navigator.geolocation.getCurrentPosition(
-			(pos) => {
-				gpsLoading = false;
-				gpsAvailable = true;
-				latitude = pos.coords.latitude;
-				longitude = pos.coords.longitude;
-				accuracyM = pos.coords.accuracy;
-				gpsMessage = `GPS Terkunci: ${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(accuracyM)} m)`;
+		const reading = await acquireSingleGpsPosition({
+			enableHighAccuracy: true,
+			timeout: 8000,
+			maximumAge: 30000
+		});
 
-				if (locations.length > 0 && latitude !== null && longitude !== null) {
-					const nearest = findNearestLocation(latitude, longitude, locations);
-					if (nearest) {
-						selectedLocationId = nearest.location.id;
-					}
+		gpsLoading = false;
+
+		if (reading === null) {
+			gpsAvailable = false;
+			isMockLocation = false;
+			gpsMessage =
+				'GPS tidak didukung oleh perangkat/browser ini. Pilih Lokasi Serah Terima di bawah (BR-06).';
+			return;
+		}
+
+		if (reading.gpsAvailable && reading.latitude !== null && reading.longitude !== null) {
+			gpsAvailable = true;
+			latitude = reading.latitude;
+			longitude = reading.longitude;
+			accuracyM = reading.accuracyM;
+			isMockLocation = reading.isMockLocation;
+			gpsMessage = `GPS Terkunci: ${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(accuracyM ?? 0)} m)`;
+
+			if (locations.length > 0) {
+				const nearest = findNearestLocation(latitude, longitude, locations);
+				if (nearest) {
+					selectedLocationId = nearest.location.id;
 				}
-			},
-			() => {
-				gpsLoading = false;
-				gpsAvailable = false;
-				latitude = null;
-				longitude = null;
-				accuracyM = null;
-				gpsMessage =
-					'Sinyal GPS tidak terbaca / ditolak. Pekerjaan tidak diblokir — pilih Lokasi Resmi di bawah (BR-06).';
-			},
-			{
-				enableHighAccuracy: true,
-				timeout: 8000,
-				maximumAge: 30000
 			}
-		);
+			return;
+		}
+
+		gpsAvailable = false;
+		latitude = null;
+		longitude = null;
+		accuracyM = null;
+		isMockLocation = false;
+		gpsMessage =
+			'Sinyal GPS tidak terbaca / ditolak. Pekerjaan tidak diblokir — pilih Lokasi Resmi di bawah (BR-06).';
 	}
 
 	async function loadData() {
@@ -339,7 +343,7 @@
 								latitude: gpsAvailable ? latitude : null,
 								longitude: gpsAvailable ? longitude : null,
 								accuracyM: gpsAvailable ? accuracyM : null,
-								isMockLocation: false,
+								isMockLocation,
 								locationId: selectedLocationId || null,
 								imageBase64: capturedDataUrl,
 								mimeType: 'image/jpeg'

@@ -137,6 +137,16 @@
 			Tinjau peminjaman aktif, keterlambatan, foto bukti (melalui signed URL berumur pendek),
 			selisih jam HP vs server, dan sinyal risiko GPS.
 		</p>
+		<div
+			class="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+		>
+			<strong>Catatan Sinyal Lokasi Palsu (BR-07):</strong> Browser web dan plugin standar
+			<code>@capacitor/geolocation</code> v7 tidak mengekspos flag
+			<code>Location.isMock()</code> milik OS Android kecuali bridge native
+			<code>ItamMockLocation</code> dipasang pada paket APK. Tinjau penanda risiko jarak
+			(<code>FAR_FROM_LOCATION</code>), lompatan tak wajar (<code>IMPOSSIBLE_JUMP</code>), koordinat
+			berulang (<code>REPEATED_COORDS</code>), akurasi nol, serta watermark foto secara bersamaan.
+		</div>
 	</div>
 
 	{#if errorMsg}

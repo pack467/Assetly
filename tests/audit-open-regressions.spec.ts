@@ -15,6 +15,7 @@ import { createLoan, returnLoanItem } from '../src/lib/server/services/loanServi
 import { processSyncBatch } from '../src/lib/server/services/syncService';
 import { GET as getHandoversHandler } from '../src/routes/api/v1/handovers/+server';
 import { createMobileApiClient } from '../src/lib/client/api';
+import { acquireSingleGpsPosition } from '../src/lib/client/geolocation';
 import { createMemoryTokenStorage, getTokenStorage } from '../src/lib/client/tokenStorage';
 import {
 	createMemoryOfflineQueueStorage,
@@ -452,7 +453,7 @@ describe('Regresi Temuan Audit Kritis & Tinggi yang Masih Terbuka (Wajib GAGAL s
 		expect(freshAsset.status).toBe('BORROWED');
 	});
 
-	it('[T-02] Layar lapangan (/m/*) tidak boleh meng-hardcode isMockLocation: false tanpa membaca provider lokasi native atau mendokumentasikan deviasinya di docs/DEVIATIONS.md', () => {
+	it('[T-02] Layar lapangan (/m/*) tidak boleh meng-hardcode isMockLocation: false, helper geolocation meneruskan flag mock native, dan keterbatasan plugin standar tercatat di docs/DEVIATIONS.md', async () => {
 		const assetPageSrc = readFileSync(
 			resolve(process.cwd(), 'src/routes/m/assets/[code]/+page.svelte'),
 			'utf8'
@@ -470,9 +471,41 @@ describe('Regresi Temuan Audit Kritis & Tinggi yang Masih Terbuka (Wajib GAGAL s
 			deviationsDoc
 		);
 
-		// Salah satu wajib terpenuhi sesuai Bagian 0 butir 11 & Bagian 9.3 PROJECT_SPEC.md:
-		// menggunakan pembacaan flag mock nyata (bukan hardcode false) ATAU tercatat eksplisit di docs/DEVIATIONS.md
-		expect(!hasHardcodedFalseInForms || documentsMockLocationLimitation).toBe(true);
+		expect(hasHardcodedFalseInForms).toBe(false);
+		expect(documentsMockLocationLimitation).toBe(true);
+
+		const prevWindow = (globalThis as { window?: unknown }).window;
+		(globalThis as { window?: unknown }).window = {
+			Capacitor: {
+				isNativePlatform: () => true,
+				Plugins: {
+					ItamMockLocation: {
+						getCurrentPosition: async () => ({
+							coords: {
+								latitude: -6.201,
+								longitude: 106.817,
+								accuracy: 5,
+								mocked: true
+							}
+						})
+					}
+				}
+			}
+		};
+
+		try {
+			const reading = await acquireSingleGpsPosition();
+			expect(reading).not.toBeNull();
+			expect(reading?.gpsAvailable).toBe(true);
+			expect(reading?.isMockLocation).toBe(true);
+			expect(reading?.mockSignalAvailable).toBe(true);
+		} finally {
+			if (prevWindow === undefined) {
+				delete (globalThis as { window?: unknown }).window;
+			} else {
+				(globalThis as { window?: unknown }).window = prevWindow;
+			}
+		}
 	});
 
 	it('[T-05] importAssetsFromCsv mode commit mengonfigurasi timeout transaksi / batching dan tidak menjalankan kueri pencari kode berulang per baris pada impor CSV besar', async () => {
