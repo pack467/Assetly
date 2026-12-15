@@ -467,7 +467,14 @@
 				assetCode: scanData.asset.code,
 				assetName: scanData.asset.name,
 				payload: {
-					...(scanData.activeLoanItem?.id ? { loanItemId: scanData.activeLoanItem.id } : {}),
+					...(scanData.activeLoanItem?.id
+						? {
+								loanItemId: scanData.activeLoanItem.id,
+								loanId: scanData.activeLoanItem.loanId,
+								borrowerId: scanData.activeLoanItem.borrowerId
+							}
+						: {}),
+					...(scanData.currentHolder ? { expectedHolderName: scanData.currentHolder } : {}),
 					assetId: scanData.asset.id,
 					returnCondition,
 					damageNote: returnCondition === 'DAMAGED' ? damageNote.trim() : null,

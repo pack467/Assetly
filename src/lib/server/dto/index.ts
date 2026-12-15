@@ -157,6 +157,14 @@ export function mapAssetRecordDto<T extends Record<string, unknown> | null | und
 	if ('homeLocation' in clone) {
 		clone.homeLocation = mapNestedLocationSummaryDto(actor, clone.homeLocation);
 	}
+	if (
+		actor?.role === 'BORROWER' &&
+		clone.activeLoanItem &&
+		typeof clone.activeLoanItem === 'object' &&
+		(clone.activeLoanItem as { borrowerId?: unknown }).borrowerId !== actor.id
+	) {
+		clone.activeLoanItem = null;
+	}
 
 	return clone as T;
 }

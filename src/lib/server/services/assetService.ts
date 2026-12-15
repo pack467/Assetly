@@ -139,6 +139,7 @@ export async function listAssets(
 					where: { returnedAt: null },
 					take: 1,
 					include: {
+						accessoryChecks: true,
 						loan: {
 							include: {
 								borrower: {
@@ -173,6 +174,17 @@ export async function listAssets(
 				homeLocation: a.homeLocation,
 				accessories: a.accessories,
 				currentHolder: activeLoanItem?.loan.borrower.name ?? null,
+				activeLoanItem:
+					activeLoanItem && activeLoanItem.loan.status === 'ACTIVE'
+						? {
+								id: activeLoanItem.id,
+								loanId: activeLoanItem.loanId,
+								borrowerId: activeLoanItem.loan.borrowerId,
+								purpose: activeLoanItem.loan.purpose,
+								expectedReturnAt: activeLoanItem.loan.expectedReturnAt.toISOString(),
+								accessoryChecks: activeLoanItem.accessoryChecks
+							}
+						: null,
 				createdAt: a.createdAt,
 				updatedAt: a.updatedAt
 			};

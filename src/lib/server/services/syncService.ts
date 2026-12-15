@@ -99,6 +99,9 @@ async function executeSingleOperation(
 								select: {
 									id: true,
 									borrowerId: true,
+									borrower: {
+										select: { name: true }
+									},
 									createdAt: true,
 									clientOpId: true
 								}
@@ -132,6 +135,26 @@ async function executeSingleOperation(
 							);
 						}
 
+						const expectedHolderName =
+							typeof rawPayload.expectedHolderName === 'string'
+								? rawPayload.expectedHolderName.trim()
+								: '';
+						if (
+							expectedHolderName &&
+							activeLoanItem.loan.borrower.name.trim().toLowerCase() !==
+								expectedHolderName.toLowerCase()
+						) {
+							throw new AppError(
+								'INVALID_STATUS_TRANSITION',
+								'Pemegang barang aktif saat ini berbeda dari pemegang pada catatan pengembalian offline.',
+								{
+									expectedHolderName,
+									activeHolderName: activeLoanItem.loan.borrower.name
+								},
+								409
+							);
+						}
+
 						let effectiveLoanStartedAt = activeLoanItem.loan.createdAt;
 						if (activeLoanItem.loan.clientOpId) {
 							const loanSyncOp = await tx.syncOperation.findUnique({
@@ -150,8 +173,13 @@ async function executeSingleOperation(
 								select: { takenAtDevice: true }
 							});
 							if (returnEv) {
+								// Bila peminjam mengembalikan pinjamannya sendiri, beri toleransi 60d;
+								// bila petugas/admin mengembalikan pinjaman milik orang lain tanpa loanItemId (T-01),
+								// terapkan batas kausalitas ketat takenAtDevice agar tidak pernah menutup pinjaman baru orang lain.
+								const skewAllowanceMs =
+									activeLoanItem.loan.borrowerId === actor.id ? MAX_CLIENT_FUTURE_SKEW_MS : 0;
 								const maxBoundedByEvidenceMs =
-									returnEv.takenAtDevice.getTime() + MAX_CLIENT_FUTURE_SKEW_MS;
+									returnEv.takenAtDevice.getTime() + skewAllowanceMs;
 								if (maxBoundedByEvidenceMs < effectiveReturnCapturedAt.getTime()) {
 									effectiveReturnCapturedAt = new Date(maxBoundedByEvidenceMs);
 								}
