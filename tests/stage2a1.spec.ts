@@ -19,6 +19,10 @@ import {
 	PATCH as supportTicketPatchHandler
 } from '../src/routes/api/v1/support-tickets/[id]/+server';
 import { POST as supportTicketConfirmPostHandler } from '../src/routes/api/v1/support-tickets/[id]/confirm/+server';
+import { POST as ticketTasksPostHandler } from '../src/routes/api/v1/support-tickets/[id]/tasks/+server';
+import { PATCH as ticketTaskPatchHandler } from '../src/routes/api/v1/support-tickets/[id]/tasks/[taskId]/+server';
+import { POST as ticketFollowupsPostHandler } from '../src/routes/api/v1/support-tickets/[id]/followups/+server';
+import { stripPrivateHelpdeskDataDeep } from '../src/lib/server/dto';
 
 describe('Tahap 2A-1: Helpdesk Ala GLPI (SupportTicket, Kategori & SLA, Sub-Task, Follow-up Private Note, Rating, Log on Behalf, & Job SLA)', () => {
 	let adminActor: PolicyUser;
@@ -485,6 +489,311 @@ describe('Tahap 2A-1: Helpdesk Ala GLPI (SupportTicket, Kategori & SLA, Sub-Task
 			expect(closedTicket.status).toBe('CLOSED');
 			expect(closedTicket.satisfactionRating).toBe(5);
 			expect(closedTicket.closedAt).not.toBeNull();
+		});
+	});
+
+	describe('3. Sub-Task Teknisi (TicketTask + Worklog), Follow-up Lampiran Foto, & Uji Deny-by-Default Private Note', () => {
+		it('mengelola Sub-Task & worklog menit teknisi, menolak BORROWER menulis Private Note (403), dan menjamin deny-by-default bahwa isPrivate: true TIDAK PERNAH bocor ke BORROWER di endpoint mana pun', async () => {
+			const PRIVATE_SENTINEL = `RAHASIA_INTERNAL_IT_SENTINEL_${randomUUID()}`;
+
+			// Buat tiket baru oleh borrowerA
+			const createReq = new Request('http://itam.internal/api/v1/support-tickets', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					categoryId: incidentCategoryId,
+					priority: 2,
+					title: 'WiFi Ruang Rapat B sering putus tiap jam 10 pagi',
+					description: 'Koneksi terputus saat video conference lebih dari 10 peserta.'
+				})
+			});
+			const resCreated = await supportTicketsPostHandler({
+				url: new URL(createReq.url),
+				request: createReq,
+				locals: { requestId: 'req-p-c', user: makeLocalsUser(borrowerA), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resCreated.status).toBe(201);
+			const ticketId: string = (await resCreated.json()).ticket.id;
+
+			const callAddFollowup = async (actor: PolicyUser, body: Record<string, unknown>) => {
+				const u = new URL(`http://itam.internal/api/v1/support-tickets/${ticketId}/followups`);
+				return ticketFollowupsPostHandler({
+					url: u,
+					request: new Request(u.toString(), {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify(body)
+					}),
+					params: { id: ticketId },
+					locals: {
+						requestId: `req-fu-${randomUUID()}`,
+						user: makeLocalsUser(actor),
+						sessionId: null
+					},
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+			};
+
+			const callCreateTask = async (actor: PolicyUser, body: Record<string, unknown>) => {
+				const u = new URL(`http://itam.internal/api/v1/support-tickets/${ticketId}/tasks`);
+				return ticketTasksPostHandler({
+					url: u,
+					request: new Request(u.toString(), {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify(body)
+					}),
+					params: { id: ticketId },
+					locals: {
+						requestId: `req-tk-${randomUUID()}`,
+						user: makeLocalsUser(actor),
+						sessionId: null
+					},
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+			};
+
+			const callPatchTask = async (
+				actor: PolicyUser,
+				taskId: string,
+				body: Record<string, unknown>
+			) => {
+				const u = new URL(
+					`http://itam.internal/api/v1/support-tickets/${ticketId}/tasks/${taskId}`
+				);
+				return ticketTaskPatchHandler({
+					url: u,
+					request: new Request(u.toString(), {
+						method: 'PATCH',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify(body)
+					}),
+					params: { id: ticketId, taskId },
+					locals: {
+						requestId: `req-tkp-${randomUUID()}`,
+						user: makeLocalsUser(actor),
+						sessionId: null
+					},
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+			};
+
+			// 1. BORROWER ditolak 403 saat mencoba membuat Sub-Task maupun menulis Private Note
+			expect((await callCreateTask(borrowerA, { title: 'Cek Access Point' })).status).toBe(403);
+			expect(
+				(
+					await callAddFollowup(borrowerA, {
+						body: 'Coba kirim catatan rahasia sebagai peminjam',
+						isPrivate: true
+					})
+				).status
+			).toBe(403);
+
+			// 2. Komentar tambahan dari pelapor sendiri (BORROWER) TIDAK mengisi firstRespondedAt teknisi
+			const resBorrowerReply1 = await callAddFollowup(borrowerA, {
+				body: 'Tambahan info: SSID yang dipakai adalah OFFICE-5G.',
+				isPrivate: false
+			});
+			expect(resBorrowerReply1.status).toBe(201);
+			const afterBorrowerReply = await prisma.supportTicket.findUniqueOrThrow({
+				where: { id: ticketId }
+			});
+			expect(afterBorrowerReply.firstRespondedAt).toBeNull();
+
+			// 3. OFFICER menulis Private Note (isPrivate: true) dengan teks sentinel rahasia
+			const resPrivateNote = await callAddFollowup(officerActor, {
+				body: `Catatan diagnostik internal VLAN & kredensial controller: ${PRIVATE_SENTINEL}`,
+				isPrivate: true
+			});
+			expect(resPrivateNote.status).toBe(201);
+
+			// 4. OFFICER membalas publik dengan lampiran foto EvidencePurpose.TICKET -> firstRespondedAt terisi otomatis
+			const ticketEv = await prisma.evidence.create({
+				data: {
+					purpose: 'TICKET',
+					imageKey: `ticket/2a1-${randomUUID()}.jpg`,
+					userId: officerActor.id,
+					takenAtDevice: new Date(),
+					receivedAtServer: new Date(),
+					gpsAvailable: true,
+					latitude: -6.2,
+					longitude: 106.8166,
+					accuracyM: 9,
+					isMockLocation: false,
+					locationId,
+					riskLevel: 'NORMAL'
+				}
+			});
+
+			const resPublicOfficerReply = await callAddFollowup(officerActor, {
+				body: 'Tim IT sudah mengecek Access Point Ruang Rapat B dan mengganti kanal interferensi.',
+				isPrivate: false,
+				evidenceId: ticketEv.id
+			});
+			expect(resPublicOfficerReply.status).toBe(201);
+
+			const afterTechReply = await prisma.supportTicket.findUniqueOrThrow({
+				where: { id: ticketId }
+			});
+			expect(afterTechReply.firstRespondedAt).not.toBeNull();
+
+			// Foto TICKET yang sama tidak boleh dipakai ulang di followup kedua (409 DUPLICATE_OPERATION)
+			const resReuseEv = await callAddFollowup(officerActor, {
+				body: 'Coba pakai ulang foto yang sama',
+				isPrivate: false,
+				evidenceId: ticketEv.id
+			});
+			expect(resReuseEv.status).toBe(409);
+
+			// 5. OFFICER memecah 2 Sub-Task dan mencatat worklog menit pengerjaan
+			const resTask1 = await callCreateTask(officerActor, {
+				title: 'Scan interferensi kanal 5GHz di Ruang Rapat B',
+				assigneeId: officerActor.id,
+				spentMinutes: 20,
+				sortOrder: 1
+			});
+			expect(resTask1.status).toBe(201);
+			const task1Id: string = (await resTask1.json()).task.id;
+
+			const resTask2 = await callCreateTask(officerActor, {
+				title: 'Update firmware Access Point & uji beban',
+				assigneeId: officerActor.id,
+				spentMinutes: 15,
+				sortOrder: 2
+			});
+			expect(resTask2.status).toBe(201);
+
+			// BORROWER ditolak 403 saat mencoba PATCH task
+			expect((await callPatchTask(borrowerA, task1Id, { status: 'DONE' })).status).toBe(403);
+
+			const resPatchTask1 = await callPatchTask(officerActor, task1Id, {
+				status: 'DONE',
+				spentMinutes: 30
+			});
+			expect(resPatchTask1.status).toBe(200);
+			const patchedTask1 = (await resPatchTask1.json()).task;
+			expect(patchedTask1.status).toBe('DONE');
+			expect(patchedTask1.completedAt).not.toBeNull();
+
+			// 6. Verifikasi OFFICER & ADMIN DAPAT melihat Private Note beserta totalSpentMinutes (30 + 15 = 45 menit)
+			const staffDetailUrl = new URL(`http://itam.internal/api/v1/support-tickets/${ticketId}`);
+			const resStaffDetail = await supportTicketDetailGetHandler({
+				url: staffDetailUrl,
+				request: new Request(staffDetailUrl.toString()),
+				params: { id: ticketId },
+				locals: { requestId: 'req-sd-staff', user: makeLocalsUser(officerActor), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resStaffDetail.status).toBe(200);
+			const staffDetailText = await resStaffDetail.text();
+			expect(staffDetailText).toContain(PRIVATE_SENTINEL);
+			const staffDetailJson = JSON.parse(staffDetailText);
+			expect(staffDetailJson.ticket.totalSpentMinutes).toBe(45);
+
+			// 7. UJI DENY-BY-DEFAULT MENYELURUH UNTUK BORROWER DI SEMUA ENDPOINT!
+			// (a) GET /api/v1/support-tickets (daftar)
+			const borListUrl = new URL('http://itam.internal/api/v1/support-tickets');
+			const resBorList = await supportTicketsGetHandler({
+				url: borListUrl,
+				request: new Request(borListUrl.toString()),
+				locals: { requestId: 'req-bd-1', user: makeLocalsUser(borrowerA), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resBorList.status).toBe(200);
+
+			// (b) GET /api/v1/support-tickets/[id] (detail)
+			const resBorDetail = await supportTicketDetailGetHandler({
+				url: staffDetailUrl,
+				request: new Request(staffDetailUrl.toString()),
+				params: { id: ticketId },
+				locals: { requestId: 'req-bd-2', user: makeLocalsUser(borrowerA), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resBorDetail.status).toBe(200);
+
+			// (c) POST /api/v1/support-tickets/[id]/followups (respons setelah pelapor membalas)
+			const resBorFollowup = await callAddFollowup(borrowerA, {
+				body: 'Baik pak, kami pantau pagi ini sudah stabil.'
+			});
+			expect(resBorFollowup.status).toBe(201);
+
+			// (d) Tandai SOLVED oleh teknisi, lalu periksa respons POST /api/v1/support-tickets/[id]/confirm oleh BORROWER
+			await supportTicketPatchHandler({
+				url: staffDetailUrl,
+				request: new Request(staffDetailUrl.toString(), {
+					method: 'PATCH',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						status: 'SOLVED',
+						solutionSummary: 'Kanal 5GHz dikunci ke non-DFS dan firmware diperbarui.'
+					})
+				}),
+				params: { id: ticketId },
+				locals: { requestId: 'req-bd-solve', user: makeLocalsUser(officerActor), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+
+			const confirmUrl = new URL(`http://itam.internal/api/v1/support-tickets/${ticketId}/confirm`);
+			const resBorConfirm = await supportTicketConfirmPostHandler({
+				url: confirmUrl,
+				request: new Request(confirmUrl.toString(), {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ action: 'CLOSE', satisfactionRating: 5 })
+				}),
+				params: { id: ticketId },
+				locals: { requestId: 'req-bd-3', user: makeLocalsUser(borrowerA), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resBorConfirm.status).toBe(200);
+
+			function assertNoPrivateOrForbiddenLeak(rawText: string) {
+				expect(rawText).not.toContain(PRIVATE_SENTINEL);
+				expect(rawText).not.toContain('"isPrivate":true');
+				expect(rawText).not.toContain('"rootCauseNote"');
+				for (const forbiddenKey of [
+					'"qrToken"',
+					'"qrSvg"',
+					'"latitude"',
+					'"longitude"',
+					'"accuracyM"',
+					'"distanceToLocationM"',
+					'"isMockLocation"',
+					'"riskLevel"',
+					'"riskReasons"',
+					'"clockSkewSec"',
+					'"rawClockSkewSec"',
+					'"offlineDelaySec"',
+					'"imageKey"'
+				]) {
+					expect(rawText).not.toContain(forbiddenKey);
+				}
+			}
+
+			for (const res of [resBorList, resBorDetail, resBorFollowup, resBorConfirm]) {
+				const raw = await res.text();
+				assertNoPrivateOrForbiddenLeak(raw);
+			}
+
+			// (e) Uji unit penjaga rekursif stripPrivateHelpdeskDataDeep pada struktur bersarang dalam
+			const nestedSample = {
+				ticket: {
+					followups: [
+						{ id: '1', body: 'Publik', isPrivate: false },
+						{ id: '2', body: PRIVATE_SENTINEL, isPrivate: true }
+					],
+					extraNested: {
+						singlePrivate: { id: '3', body: PRIVATE_SENTINEL, isPrivate: true },
+						rootCauseNote: 'Rahasia post-mortem internal'
+					}
+				}
+			};
+			const strippedForBorrower = stripPrivateHelpdeskDataDeep(borrowerA, nestedSample);
+			expect(JSON.stringify(strippedForBorrower)).not.toContain(PRIVATE_SENTINEL);
+			expect(JSON.stringify(strippedForBorrower)).not.toContain('rootCauseNote');
+			expect(strippedForBorrower.ticket.followups).toHaveLength(1);
+			expect(strippedForBorrower.ticket.extraNested.singlePrivate).toBeNull();
 		});
 	});
 });

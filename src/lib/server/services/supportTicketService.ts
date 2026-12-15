@@ -12,10 +12,13 @@ import type {
 	confirmSupportTicketSchema,
 	createSupportTicketSchema,
 	createTicketCategorySchema,
+	createTicketFollowupSchema,
+	createTicketTaskSchema,
 	listSupportTicketsQuerySchema,
 	listTicketCategoriesQuerySchema,
 	updateSupportTicketSchema,
-	updateTicketCategorySchema
+	updateTicketCategorySchema,
+	updateTicketTaskSchema
 } from '$lib/shared/schemas/helpdesk';
 import {
 	validateAndAssertEvidenceUnused,
@@ -848,6 +851,368 @@ export async function updateSupportTicket(
 	return {
 		ticket: formatSupportTicketRecord(updated, actor, now)
 	};
+}
+
+export async function createTicketTask(
+	actor: PolicyUser | null | undefined,
+	ticketId: string,
+	input: z.infer<typeof createTicketTaskSchema>,
+	ip?: string
+) {
+	assertCan(actor, 'helpdesk:work');
+
+	if (input.assigneeId) {
+		const assignee = await prisma.user.findUnique({
+			where: { id: input.assigneeId },
+			select: { id: true, role: true, isActive: true }
+		});
+		if (
+			!assignee ||
+			!assignee.isActive ||
+			(assignee.role !== 'ADMIN' && assignee.role !== 'OFFICER')
+		) {
+			throw new AppError(
+				'VALIDATION_ERROR',
+				'PIC Sub-Task harus berupa pengguna aktif dengan peran ADMIN atau OFFICER.',
+				{ field: 'assigneeId' }
+			);
+		}
+	}
+
+	const now = new Date();
+
+	const task = await prisma.$transaction(async (tx) => {
+		await lockTicket(tx, ticketId);
+
+		const existingTicket = await tx.supportTicket.findUnique({
+			where: { id: ticketId },
+			select: { id: true, status: true, firstRespondedAt: true }
+		});
+		if (!existingTicket) {
+			throw new AppError('NOT_FOUND', 'Tiket helpdesk tidak ditemukan.');
+		}
+		if (existingTicket.status === 'CLOSED' || existingTicket.status === 'CANCELLED') {
+			throw new AppError(
+				'INVALID_STATUS_TRANSITION',
+				`Tidak dapat menambah Sub-Task pada tiket yang sudah ${existingTicket.status}.`
+			);
+		}
+
+		const currentTaskCount = await tx.ticketTask.count({
+			where: { ticketId }
+		});
+
+		const createdTask = await tx.ticketTask.create({
+			data: {
+				ticketId,
+				title: input.title.trim(),
+				description: input.description?.trim() || null,
+				status: input.status ?? 'TODO',
+				assigneeId: input.assigneeId ?? null,
+				spentMinutes: input.spentMinutes ?? 0,
+				sortOrder: input.sortOrder ?? currentTaskCount + 1,
+				completedAt: input.status === 'DONE' ? now : null,
+				createdById: actor.id
+			},
+			include: {
+				assignee: { select: { id: true, name: true, email: true, role: true } },
+				createdBy: { select: { id: true, name: true, email: true, role: true } }
+			}
+		});
+
+		if (existingTicket.firstRespondedAt === null) {
+			await tx.supportTicket.update({
+				where: { id: ticketId },
+				data: {
+					firstRespondedAt: now,
+					...(existingTicket.status === 'NEW' ? { status: 'IN_PROGRESS' } : {})
+				}
+			});
+		}
+
+		await writeAuditLog(tx, {
+			actorId: actor.id,
+			action: 'TICKET_TASK_CREATED',
+			entityType: 'TicketTask',
+			entityId: createdTask.id,
+			after: {
+				ticketId,
+				title: createdTask.title,
+				status: createdTask.status,
+				assigneeId: createdTask.assigneeId,
+				spentMinutes: createdTask.spentMinutes
+			},
+			ip: ip ?? null
+		});
+
+		return createdTask;
+	}, DEFAULT_TX_OPTIONS);
+
+	return { task };
+}
+
+export async function updateTicketTask(
+	actor: PolicyUser | null | undefined,
+	ticketId: string,
+	taskId: string,
+	input: z.infer<typeof updateTicketTaskSchema>,
+	ip?: string
+) {
+	assertCan(actor, 'helpdesk:work');
+
+	if (input.assigneeId) {
+		const assignee = await prisma.user.findUnique({
+			where: { id: input.assigneeId },
+			select: { id: true, role: true, isActive: true }
+		});
+		if (
+			!assignee ||
+			!assignee.isActive ||
+			(assignee.role !== 'ADMIN' && assignee.role !== 'OFFICER')
+		) {
+			throw new AppError(
+				'VALIDATION_ERROR',
+				'PIC Sub-Task harus berupa pengguna aktif dengan peran ADMIN atau OFFICER.',
+				{ field: 'assigneeId' }
+			);
+		}
+	}
+
+	const now = new Date();
+
+	const task = await prisma.$transaction(async (tx) => {
+		await lockTicket(tx, ticketId);
+
+		const existingTicket = await tx.supportTicket.findUnique({
+			where: { id: ticketId },
+			select: { id: true, status: true }
+		});
+		if (!existingTicket) {
+			throw new AppError('NOT_FOUND', 'Tiket helpdesk tidak ditemukan.');
+		}
+		if (existingTicket.status === 'CLOSED' || existingTicket.status === 'CANCELLED') {
+			throw new AppError(
+				'INVALID_STATUS_TRANSITION',
+				`Tidak dapat mengubah Sub-Task pada tiket yang sudah ${existingTicket.status}.`
+			);
+		}
+
+		const existingTask = await tx.ticketTask.findUnique({
+			where: { id: taskId }
+		});
+		if (!existingTask || existingTask.ticketId !== ticketId) {
+			throw new AppError('NOT_FOUND', 'Sub-Task teknisi tidak ditemukan pada tiket ini.');
+		}
+
+		const nextStatus = input.status ?? existingTask.status;
+		const nextCompletedAt =
+			nextStatus === 'DONE'
+				? (existingTask.completedAt ?? now)
+				: nextStatus === 'TODO' || nextStatus === 'IN_PROGRESS'
+					? null
+					: existingTask.completedAt;
+
+		const updatedTask = await tx.ticketTask.update({
+			where: { id: taskId },
+			data: {
+				...(input.title !== undefined ? { title: input.title.trim() } : {}),
+				...(input.description !== undefined
+					? { description: input.description?.trim() || null }
+					: {}),
+				...(input.status !== undefined ? { status: input.status } : {}),
+				...(input.assigneeId !== undefined ? { assigneeId: input.assigneeId } : {}),
+				...(input.spentMinutes !== undefined ? { spentMinutes: input.spentMinutes } : {}),
+				...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
+				completedAt: nextCompletedAt
+			},
+			include: {
+				assignee: { select: { id: true, name: true, email: true, role: true } },
+				createdBy: { select: { id: true, name: true, email: true, role: true } }
+			}
+		});
+
+		await writeAuditLog(tx, {
+			actorId: actor.id,
+			action: 'TICKET_TASK_UPDATED',
+			entityType: 'TicketTask',
+			entityId: taskId,
+			before: {
+				status: existingTask.status,
+				spentMinutes: existingTask.spentMinutes,
+				assigneeId: existingTask.assigneeId
+			},
+			after: {
+				ticketId,
+				status: updatedTask.status,
+				spentMinutes: updatedTask.spentMinutes,
+				assigneeId: updatedTask.assigneeId
+			},
+			ip: ip ?? null
+		});
+
+		return updatedTask;
+	}, DEFAULT_TX_OPTIONS);
+
+	return { task };
+}
+
+export async function createTicketFollowup(
+	actor: PolicyUser | null | undefined,
+	ticketId: string,
+	input: z.infer<typeof createTicketFollowupSchema>,
+	ip?: string
+) {
+	if (!actor || actor.isActive === false) {
+		throw new AppError('UNAUTHENTICATED', 'Sesi login tidak valid.');
+	}
+
+	const precheckTicket = await prisma.supportTicket.findUnique({
+		where: { id: ticketId },
+		select: { id: true, requesterId: true, status: true }
+	});
+	if (!precheckTicket) {
+		throw new AppError('NOT_FOUND', 'Tiket helpdesk tidak ditemukan.');
+	}
+
+	assertCan(actor, 'helpdesk:read', { requesterId: precheckTicket.requesterId });
+
+	const isStaff = actor.role === 'ADMIN' || actor.role === 'OFFICER';
+	const isPrivate = Boolean(input.isPrivate);
+	if (isPrivate && !can(actor, 'helpdesk:work')) {
+		throw new AppError(
+			'FORBIDDEN',
+			'Hanya teknisi IT dan Admin yang dapat menulis catatan internal privat.'
+		);
+	}
+
+	if (precheckTicket.status === 'CLOSED' || precheckTicket.status === 'CANCELLED') {
+		throw new AppError(
+			'INVALID_STATUS_TRANSITION',
+			`Tiket berstatus ${precheckTicket.status} sudah ditutup dan tidak menerima komentar baru.`
+		);
+	}
+
+	const evidenceId = input.evidenceId?.trim() || null;
+	if (evidenceId) {
+		const evRow = await prisma.evidence.findUnique({ where: { id: evidenceId } });
+		if (!evRow) {
+			throw new AppError('EVIDENCE_REQUIRED', 'Foto bukti tindak lanjut tidak ditemukan.');
+		}
+		validateEvidenceOwnershipAndPurpose({
+			evidences: [evRow],
+			actor,
+			expectedPurpose: 'TICKET',
+			actionLabel: 'tindak lanjut tiket helpdesk'
+		});
+	}
+
+	const actorUser = await prisma.user.findUnique({
+		where: { id: actor.id },
+		select: { id: true, name: true }
+	});
+	const authorName = actorUser?.name ?? 'Pengguna';
+	const now = new Date();
+	const includeSpec = buildSupportTicketInclude(isStaff);
+
+	try {
+		const result = await prisma.$transaction(async (tx) => {
+			// Kunci L3c (ticket) sebelum L4 (evidence) sesuai urutan L0->L5
+			await lockTicket(tx, ticketId);
+
+			const existingTicket = await tx.supportTicket.findUnique({
+				where: { id: ticketId }
+			});
+			if (!existingTicket) {
+				throw new AppError('NOT_FOUND', 'Tiket helpdesk tidak ditemukan.');
+			}
+
+			if (existingTicket.status === 'CLOSED' || existingTicket.status === 'CANCELLED') {
+				throw new AppError(
+					'INVALID_STATUS_TRANSITION',
+					`Tiket berstatus ${existingTicket.status} sudah ditutup dan tidak menerima komentar baru.`
+				);
+			}
+
+			if (evidenceId) {
+				await validateAndAssertEvidenceUnused(tx, {
+					actor,
+					evidenceIds: [evidenceId],
+					expectedPurpose: 'TICKET',
+					actionLabel: 'tindak lanjut tiket helpdesk'
+				});
+			}
+
+			const createdFollowup = await tx.ticketFollowup.create({
+				data: {
+					ticketId,
+					authorId: actor.id,
+					authorName,
+					body: input.body.trim(),
+					isPrivate,
+					evidenceId
+				},
+				include: {
+					author: { select: { id: true, name: true, email: true, role: true } },
+					evidence: { include: { location: true } }
+				}
+			});
+
+			// Balasan publik pertama dari teknisi/Admin otomatis mencatat firstRespondedAt SLA
+			const isPublicTechnicianReply =
+				isStaff && !isPrivate && actor.id !== existingTicket.requesterId;
+			if (isPublicTechnicianReply && existingTicket.firstRespondedAt === null) {
+				await tx.supportTicket.update({
+					where: { id: ticketId },
+					data: {
+						firstRespondedAt: now,
+						...(existingTicket.status === 'NEW' ? { status: 'IN_PROGRESS' } : {})
+					}
+				});
+			}
+
+			await writeAuditLog(tx, {
+				actorId: actor.id,
+				action: 'TICKET_FOLLOWUP_ADDED',
+				entityType: 'TicketFollowup',
+				entityId: createdFollowup.id,
+				after: {
+					ticketId,
+					isPrivate,
+					hasEvidence: Boolean(evidenceId)
+				},
+				ip: ip ?? null
+			});
+
+			const freshTicket = await tx.supportTicket.findUniqueOrThrow({
+				where: { id: ticketId },
+				include: includeSpec
+			});
+
+			return {
+				followup: {
+					...createdFollowup,
+					evidenceSignedUrl:
+						createdFollowup.evidence && !createdFollowup.evidence.purgedAt
+							? createEvidenceSignedUrl(
+									createdFollowup.evidence.id,
+									createdFollowup.evidence.imageKey
+								).url
+							: null
+				},
+				ticket: formatSupportTicketRecord(freshTicket, actor, now)
+			};
+		}, DEFAULT_TX_OPTIONS);
+
+		return result;
+	} catch (err) {
+		if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+			throw new AppError(
+				'DUPLICATE_OPERATION',
+				'Foto bukti tindak lanjut ini sudah pernah dilampirkan dan tidak boleh dipakai ulang.'
+			);
+		}
+		throw err;
+	}
 }
 
 export async function confirmSupportTicket(
