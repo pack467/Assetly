@@ -28,6 +28,8 @@ import {
 	POST as adminJobsPostHandler
 } from '../src/routes/api/v1/admin/jobs/+server';
 import { GET as handoverDocumentGetHandler } from '../src/routes/api/v1/handovers/[id]/document/+server';
+import { GET as riskEvidencesGetHandler } from '../src/routes/api/v1/risk/evidences/+server';
+import { GET as reportsKindGetHandler } from '../src/routes/api/v1/reports/[kind]/+server';
 
 describe('M5-B: NotificationService, 3 Job Terjadwal, PDF Berita Acara, Peta Risiko, & Laporan Ekspor', () => {
 	let adminActor: PolicyUser;
@@ -637,6 +639,133 @@ describe('M5-B: NotificationService, 3 Job Terjadwal, PDF Berita Acara, Peta Ris
 			expect(extractedPdfPageText).toContain('Remote Proyektor');
 			expect(extractedPdfPageText).toContain('Borrower A M5B');
 			expect(extractedPdfPageText).toContain('Officer M5B');
+		});
+	});
+
+	describe('4. Tinjau Risiko (/api/v1/risk/evidences) & Pusat Laporan Ekspor (/api/v1/reports/{kind} json|csv|xlsx|pdf)', () => {
+		it('menolak non-ADMIN (403) pada endpoint risiko & laporan, menyajikan pin risiko + lokasi resmi, serta mengekspor format json, csv, xlsx, dan pdf yang valid', async () => {
+			// Buat satu bukti SUSPICIOUS dengan koordinat jauh dari lokasi resmi agar terfilter di /risk/evidences & /reports/risk
+			const susKey = generateEvidenceImageKey('CHECKOUT');
+			await savePrivateEvidenceFile(susKey, VALID_JPEG);
+			createdEvidenceKeys.push(susKey);
+			const susEv = await prisma.evidence.create({
+				data: {
+					purpose: 'CHECKOUT',
+					imageKey: susKey,
+					userId: borrowerB.id,
+					takenAtDevice: new Date(Date.now() - 7200_000),
+					receivedAtServer: new Date(),
+					clockSkewSec: 7200,
+					rawClockSkewSec: 7200,
+					gpsAvailable: true,
+					latitude: -6.35,
+					longitude: 106.95,
+					accuracyM: 15,
+					distanceToLocationM: 21500,
+					isMockLocation: false,
+					locationId,
+					riskLevel: 'SUSPICIOUS',
+					riskReasons: ['FAR_FROM_LOCATION_LARGE', 'CLOCK_SKEW_LARGE']
+				}
+			});
+
+			const makeLocalsUser = (actor: PolicyUser) => ({
+				id: actor.id,
+				name: `User ${actor.role}`,
+				email: `${actor.id}@itam.local`,
+				role: actor.role,
+				isActive: true
+			});
+
+			// 1. Non-admin (OFFICER & BORROWER) ditolak 403 pada /api/v1/risk/evidences dan /api/v1/reports/*
+			const resRiskOfficer = await riskEvidencesGetHandler({
+				url: new URL('http://itam.internal/api/v1/risk/evidences'),
+				request: new Request('http://itam.internal/api/v1/risk/evidences'),
+				locals: { requestId: 'req-rk-1', user: makeLocalsUser(officerActor), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resRiskOfficer.status).toBe(403);
+
+			const resReportBorrower = await reportsKindGetHandler({
+				url: new URL('http://itam.internal/api/v1/reports/loans?format=json'),
+				request: new Request('http://itam.internal/api/v1/reports/loans?format=json'),
+				params: { kind: 'loans' },
+				locals: { requestId: 'req-rp-1', user: makeLocalsUser(borrowerA), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resReportBorrower.status).toBe(403);
+
+			// 2. ADMIN membaca /api/v1/risk/evidences dengan filter riskLevel=SUSPICIOUS & reason=CLOCK_SKEW_LARGE
+			const riskUrl = new URL(
+				'http://itam.internal/api/v1/risk/evidences?riskLevel=SUSPICIOUS&reason=CLOCK_SKEW_LARGE&onlyWithCoords=true'
+			);
+			const resRiskAdmin = await riskEvidencesGetHandler({
+				url: riskUrl,
+				request: new Request(riskUrl.toString()),
+				locals: { requestId: 'req-rk-2', user: makeLocalsUser(adminActor), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resRiskAdmin.status).toBe(200);
+			const riskJson = await resRiskAdmin.json();
+			expect(riskJson.items.some((e: { id: string }) => e.id === susEv.id)).toBe(true);
+			expect(Array.isArray(riskJson.officialLocations)).toBe(true);
+			expect(riskJson.officialLocations.some((l: { id: string }) => l.id === locationId)).toBe(
+				true
+			);
+
+			// 3. Ekspor laporan dalam 4 format (json, csv, xlsx, pdf) untuk berbagai kind laporan
+			const callReport = async (kind: string, query: string) => {
+				const u = new URL(`http://itam.internal/api/v1/reports/${kind}${query}`);
+				return reportsKindGetHandler({
+					url: u,
+					request: new Request(u.toString()),
+					params: { kind },
+					locals: {
+						requestId: `req-rp-${randomUUID()}`,
+						user: makeLocalsUser(adminActor),
+						sessionId: null
+					},
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+			};
+
+			// Format JSON
+			const resJson = await callReport('risk', '?format=json');
+			expect(resJson.status).toBe(200);
+			expect(resJson.headers.get('content-type')).toContain('application/json');
+			const reportJson = await resJson.json();
+			expect(reportJson.kind).toBe('risk');
+			expect(Array.isArray(reportJson.columns)).toBe(true);
+			expect(reportJson.rows.length).toBeGreaterThanOrEqual(1);
+
+			// Format CSV
+			const resCsv = await callReport('loans', '?format=csv');
+			expect(resCsv.status).toBe(200);
+			expect(resCsv.headers.get('content-type')).toContain('text/csv');
+			const csvText = await resCsv.text();
+			expect(csvText.length).toBeGreaterThan(10);
+			expect(csvText).toContain(',');
+
+			// Format XLSX (OOXML ZIP magic bytes PK\x03\x04)
+			const resXlsx = await callReport('maintenance', '?format=xlsx');
+			expect(resXlsx.status).toBe(200);
+			expect(resXlsx.headers.get('content-type')).toContain(
+				'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+			);
+			const xlsxBuf = Buffer.from(await resXlsx.arrayBuffer());
+			expect(xlsxBuf[0]).toBe(0x50); // 'P'
+			expect(xlsxBuf[1]).toBe(0x4b); // 'K'
+
+			// Format PDF (%PDF-1.)
+			const resPdf = await callReport('overdue', '?format=pdf');
+			expect(resPdf.status).toBe(200);
+			expect(resPdf.headers.get('content-type')).toContain('application/pdf');
+			const pdfBuf = Buffer.from(await resPdf.arrayBuffer());
+			expect(pdfBuf.toString('latin1').startsWith('%PDF-1.')).toBe(true);
+
+			// Kind lainnya (shifts & assets) juga lulus 200
+			expect((await callReport('shifts', '?format=json')).status).toBe(200);
+			expect((await callReport('assets', '?format=json')).status).toBe(200);
 		});
 	});
 });

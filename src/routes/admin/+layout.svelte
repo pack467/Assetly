@@ -86,6 +86,8 @@
 		{ href: '/admin/loans', label: 'Peminjaman' },
 		{ href: '/admin/maintenance', label: 'Perbaikan' },
 		{ href: '/admin/shifts', label: 'Laporan Shift' },
+		{ href: '/admin/risk', label: 'Tinjau Risiko' },
+		{ href: '/admin/reports', label: 'Laporan & Job' },
 		{ href: '/admin/assets', label: 'Barang & QR' },
 		{ href: '/admin/categories', label: 'Kategori' },
 		{ href: '/admin/locations', label: 'Lokasi' },
