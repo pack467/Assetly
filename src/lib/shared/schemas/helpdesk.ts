@@ -1,0 +1,178 @@
+import { z } from 'zod';
+
+export const supportTicketTypeSchema = z.enum(['INCIDENT', 'SERVICE_REQUEST']);
+export const supportTicketStatusSchema = z.enum([
+	'NEW',
+	'IN_PROGRESS',
+	'ON_HOLD',
+	'SOLVED',
+	'CLOSED',
+	'CANCELLED'
+]);
+export const supportTicketSourceSchema = z.enum([
+	'WEB_PORTAL',
+	'MOBILE_APP',
+	'QUICK_QR',
+	'ON_BEHALF'
+]);
+export const ticketTaskStatusSchema = z.enum(['TODO', 'IN_PROGRESS', 'DONE', 'SKIPPED']);
+
+export const listTicketCategoriesQuerySchema = z.object({
+	onlyActive: z.enum(['true', 'false']).optional()
+});
+
+export const createTicketCategorySchema = z
+	.object({
+		name: z
+			.string()
+			.trim()
+			.min(2, 'Nama kategori tiket minimal 2 karakter.')
+			.max(120, 'Nama kategori tiket maksimal 120 karakter.'),
+		defaultType: supportTicketTypeSchema.default('INCIDENT'),
+		responseSlaMinutes: z.coerce
+			.number()
+			.int()
+			.min(5, 'Target SLA respon minimal 5 menit.')
+			.max(43_200, 'Target SLA respon maksimal 30 hari.')
+			.default(60),
+		resolveSlaMinutes: z.coerce
+			.number()
+			.int()
+			.min(10, 'Target SLA penyelesaian minimal 10 menit.')
+			.max(129_600, 'Target SLA penyelesaian maksimal 90 hari.')
+			.default(480),
+		isActive: z.boolean().default(true)
+	})
+	.superRefine((val, ctx) => {
+		if (val.resolveSlaMinutes < val.responseSlaMinutes) {
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				path: ['resolveSlaMinutes'],
+				message: 'Target SLA penyelesaian tidak boleh lebih singkat daripada SLA respon pertama.'
+			});
+		}
+	});
+
+export const updateTicketCategorySchema = z
+	.object({
+		name: z.string().trim().min(2).max(120).optional(),
+		defaultType: supportTicketTypeSchema.optional(),
+		responseSlaMinutes: z.coerce.number().int().min(5).max(43_200).optional(),
+		resolveSlaMinutes: z.coerce.number().int().min(10).max(129_600).optional(),
+		isActive: z.boolean().optional()
+	})
+	.superRefine((val, ctx) => {
+		if (
+			val.responseSlaMinutes !== undefined &&
+			val.resolveSlaMinutes !== undefined &&
+			val.resolveSlaMinutes < val.responseSlaMinutes
+		) {
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				path: ['resolveSlaMinutes'],
+				message: 'Target SLA penyelesaian tidak boleh lebih singkat daripada SLA respon pertama.'
+			});
+		}
+	});
+
+export const listSupportTicketsQuerySchema = z.object({
+	page: z.coerce.number().int().min(1).default(1),
+	pageSize: z.coerce.number().int().min(1).max(100).default(20),
+	status: supportTicketStatusSchema.optional(),
+	type: supportTicketTypeSchema.optional(),
+	priority: z.coerce.number().int().min(1).max(3).optional(),
+	categoryId: z.string().uuid().optional(),
+	assignedToId: z.string().uuid().optional(),
+	assetId: z.string().uuid().optional(),
+	overdueSlaOnly: z.enum(['true', 'false']).optional(),
+	search: z.string().trim().max(120).optional()
+});
+
+export const createSupportTicketSchema = z.object({
+	categoryId: z.string().uuid('Kategori tiket wajib dipilih.'),
+	type: supportTicketTypeSchema.optional(),
+	priority: z.coerce.number().int().min(1).max(3).default(2),
+	title: z
+		.string()
+		.trim()
+		.min(3, 'Judul keluhan / permintaan minimal 3 karakter.')
+		.max(200, 'Judul tiket maksimal 200 karakter.'),
+	description: z
+		.string()
+		.trim()
+		.min(3, 'Deskripsi keluhan / permintaan minimal 3 karakter.')
+		.max(4000, 'Deskripsi tiket maksimal 4000 karakter.'),
+	requesterId: z.string().uuid('ID pelapor tidak valid.').nullable().optional(),
+	assignedToId: z.string().uuid('ID teknisi tidak valid.').nullable().optional(),
+	assetId: z.string().uuid('ID barang tidak valid.').nullable().optional(),
+	locationId: z.string().uuid('ID lokasi tidak valid.').nullable().optional(),
+	source: z.enum(['WEB_PORTAL', 'MOBILE_APP', 'ON_BEHALF']).optional(),
+	evidenceId: z.string().uuid('ID foto lampiran tidak valid.').nullable().optional(),
+	evidenceCaption: z.string().trim().max(300).nullable().optional(),
+	clientOpId: z.string().trim().min(4).max(120).nullable().optional()
+});
+
+export const updateSupportTicketSchema = z
+	.object({
+		assignedToId: z.string().uuid('ID teknisi tidak valid.').nullable().optional(),
+		priority: z.coerce.number().int().min(1).max(3).optional(),
+		status: z.enum(['IN_PROGRESS', 'ON_HOLD', 'SOLVED', 'CANCELLED']).optional(),
+		solutionSummary: z.string().trim().max(3000).nullable().optional(),
+		maintenanceTicketId: z.string().uuid('ID tiket perbaikan tidak valid.').nullable().optional(),
+		evidenceId: z.string().uuid('ID foto lampiran tidak valid.').nullable().optional(),
+		evidenceCaption: z.string().trim().max(300).nullable().optional()
+	})
+	.superRefine((val, ctx) => {
+		if (
+			val.status === 'SOLVED' &&
+			(!val.solutionSummary || val.solutionSummary.trim().length < 3)
+		) {
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				path: ['solutionSummary'],
+				message:
+					'Ringkasan solusi penyelesaian wajib diisi minimal 3 karakter saat menandai tiket SOLVED.'
+			});
+		}
+	});
+
+export const confirmSupportTicketSchema = z
+	.object({
+		action: z.enum(['CLOSE', 'REOPEN']),
+		satisfactionRating: z.coerce.number().int().min(1).max(5).nullable().optional(),
+		satisfactionComment: z.string().trim().max(1000).nullable().optional(),
+		reason: z.string().trim().max(1500).nullable().optional()
+	})
+	.superRefine((val, ctx) => {
+		if (val.action === 'REOPEN' && (!val.reason || val.reason.trim().length < 3)) {
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				path: ['reason'],
+				message: 'Alasan pembukaan kembali (Reopen) wajib diisi minimal 3 karakter.'
+			});
+		}
+	});
+
+export const createTicketTaskSchema = z.object({
+	title: z.string().trim().min(2, 'Judul sub-task minimal 2 karakter.').max(200),
+	description: z.string().trim().max(1500).nullable().optional(),
+	status: ticketTaskStatusSchema.default('TODO'),
+	assigneeId: z.string().uuid('ID teknisi tidak valid.').nullable().optional(),
+	spentMinutes: z.coerce.number().int().min(0).max(100_000).default(0),
+	sortOrder: z.coerce.number().int().min(0).max(10_000).optional()
+});
+
+export const updateTicketTaskSchema = z.object({
+	title: z.string().trim().min(2).max(200).optional(),
+	description: z.string().trim().max(1500).nullable().optional(),
+	status: ticketTaskStatusSchema.optional(),
+	assigneeId: z.string().uuid('ID teknisi tidak valid.').nullable().optional(),
+	spentMinutes: z.coerce.number().int().min(0).max(100_000).optional(),
+	sortOrder: z.coerce.number().int().min(0).max(10_000).optional()
+});
+
+export const createTicketFollowupSchema = z.object({
+	body: z.string().trim().min(1, 'Isi pesan tindak lanjut tidak boleh kosong.').max(4000),
+	isPrivate: z.boolean().default(false),
+	evidenceId: z.string().uuid('ID foto lampiran tidak valid.').nullable().optional()
+});

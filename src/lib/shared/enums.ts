@@ -55,6 +55,40 @@ export const MaintenancePriorityLabels: Record<number, string> = {
 	3: 'Rendah'
 };
 
+export const SupportTicketTypeLabels = {
+	INCIDENT: 'Gangguan / Insiden',
+	SERVICE_REQUEST: 'Permintaan Layanan'
+} as const;
+
+export const SupportTicketStatusLabels = {
+	NEW: 'Baru Masuk',
+	IN_PROGRESS: 'Sedang Dikerjakan',
+	ON_HOLD: 'Menunggu / Tertunda',
+	SOLVED: 'Diselesaikan Teknisi',
+	CLOSED: 'Ditutup',
+	CANCELLED: 'Dibatalkan'
+} as const;
+
+export const SupportTicketSourceLabels = {
+	WEB_PORTAL: 'Portal Web',
+	MOBILE_APP: 'Aplikasi HP',
+	QUICK_QR: 'QR Lapor Cepat',
+	ON_BEHALF: 'Dicatat Petugas IT'
+} as const;
+
+export const SupportTicketPriorityLabels: Record<number, string> = {
+	1: 'Urgent / Tinggi',
+	2: 'Normal',
+	3: 'Rendah'
+};
+
+export const TicketTaskStatusLabels = {
+	TODO: 'Belum Dikerjakan',
+	IN_PROGRESS: 'Sedang Dikerjakan',
+	DONE: 'Selesai',
+	SKIPPED: 'Dilewati'
+} as const;
+
 export type AssetStatusKey = keyof typeof AssetStatusLabels;
 export type AdminSpecialAssetStatusKey = 'LOST' | 'RETIRED' | 'AVAILABLE';
 
