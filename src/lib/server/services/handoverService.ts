@@ -718,24 +718,27 @@ export async function listHandovers(
 	const pageSize = Math.min(100, Math.max(1, params.pageSize ?? 20));
 	const skip = (page - 1) * pageSize;
 
-	const roleFilter: Prisma.HandoverWhereInput =
-		actor.role === 'ADMIN' || actor.role === 'OFFICER'
-			? {}
-			: {
-					OR: [{ giverId: actor.id }, { receiverId: actor.id }, { loan: { borrowerId: actor.id } }]
-				};
+	const andFilters: Prisma.HandoverWhereInput[] = [];
 
-	const where: Prisma.HandoverWhereInput = {
-		...roleFilter,
-		...(params.loanId ? { loanId: params.loanId } : {}),
-		...(params.unconfirmedOnly
-			? {
-					documentNo: null,
-					loan: { status: 'ACTIVE' },
-					OR: [{ giverConfirmedAt: null }, { receiverConfirmedAt: null }]
-				}
-			: {})
-	};
+	if (actor.role !== 'ADMIN' && actor.role !== 'OFFICER') {
+		andFilters.push({
+			OR: [{ giverId: actor.id }, { receiverId: actor.id }, { loan: { borrowerId: actor.id } }]
+		});
+	}
+
+	if (params.loanId) {
+		andFilters.push({ loanId: params.loanId });
+	}
+
+	if (params.unconfirmedOnly) {
+		andFilters.push({
+			documentNo: null,
+			loan: { status: 'ACTIVE' },
+			OR: [{ giverConfirmedAt: null }, { receiverConfirmedAt: null }]
+		});
+	}
+
+	const where: Prisma.HandoverWhereInput = andFilters.length > 0 ? { AND: andFilters } : {};
 
 	const [total, rows, rawParticipants] = await Promise.all([
 		prisma.handover.count({ where }),

@@ -25,6 +25,22 @@ function isAdmin(actor: PolicyUser | null | undefined): boolean {
 	return actor?.role === 'ADMIN';
 }
 
+function mapParticipantSummaryDto(
+	actor: PolicyUser | null | undefined,
+	participant: unknown
+): unknown {
+	if (!participant || typeof participant !== 'object' || actor?.role !== 'BORROWER') {
+		return participant;
+	}
+	const userObj = participant as Record<string, unknown>;
+	if (userObj.id === actor.id || !('email' in userObj)) {
+		return participant;
+	}
+	const clone = { ...userObj };
+	delete clone.email;
+	return clone;
+}
+
 function mapNestedLocationSummaryDto(
 	actor: PolicyUser | null | undefined,
 	location: unknown
@@ -190,6 +206,15 @@ export function mapLoanRecordDto<T extends Record<string, unknown> | null | unde
 	}
 
 	const clone: Record<string, unknown> = { ...loan };
+	if ('borrower' in clone) {
+		clone.borrower = mapParticipantSummaryDto(actor, clone.borrower);
+	}
+	if ('createdBy' in clone) {
+		clone.createdBy = mapParticipantSummaryDto(actor, clone.createdBy);
+	}
+	if ('approvedBy' in clone) {
+		clone.approvedBy = mapParticipantSummaryDto(actor, clone.approvedBy);
+	}
 	if (Array.isArray(clone.items)) {
 		clone.items = clone.items.map((rawItem) => {
 			if (!rawItem || typeof rawItem !== 'object') return rawItem;
@@ -258,6 +283,12 @@ export function mapHandoverRecordDto<T extends Record<string, unknown> | null | 
 	}
 
 	const clone: Record<string, unknown> = { ...handover };
+	if ('giver' in clone) {
+		clone.giver = mapParticipantSummaryDto(actor, clone.giver);
+	}
+	if ('receiver' in clone) {
+		clone.receiver = mapParticipantSummaryDto(actor, clone.receiver);
+	}
 	if (clone.evidence && typeof clone.evidence === 'object') {
 		clone.evidence = mapEvidenceDto(actor, clone.evidence as Record<string, unknown>);
 	}

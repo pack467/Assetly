@@ -201,9 +201,36 @@ describe('Regresi Temuan Audit Kritis & Tinggi yang Masih Terbuka (Wajib GAGAL s
 		} as never);
 
 		expect(res.status).toBe(200);
-		const body = (await res.json()) as { items: Array<{ id: string }> };
+		const body = (await res.json()) as {
+			items: Array<{ id: string }>;
+			pagination: { total: number };
+		};
 		const leakedIds = body.items.map((h) => h.id);
 		expect(leakedIds).not.toContain(foreignHandover.id);
+		expect(body.pagination.total).toBe(0);
+
+		// Sebaliknya, borrowerB (pihak penerima sah) tetap dapat melihat serah terima tersebut tanpa melihat email milik borrowerA
+		const receiverRes = await getHandoversHandler({
+			url,
+			locals: {
+				requestId: 'req-k02-receiver',
+				user: {
+					id: borrowerB.id,
+					name: 'Borrower B',
+					email: 'borb@itam.local',
+					role: 'BORROWER',
+					isActive: true
+				},
+				sessionId: 'sess-k02-receiver'
+			}
+		} as never);
+		expect(receiverRes.status).toBe(200);
+		const receiverBody = (await receiverRes.json()) as {
+			items: Array<{ id: string; giver?: { id: string; email?: string } }>;
+		};
+		const matched = receiverBody.items.find((h) => h.id === foreignHandover.id);
+		expect(matched).toBeDefined();
+		expect(matched?.giver?.email).toBeUndefined();
 	});
 
 	it('[K-03] syncManager memperlakukan HTTP 413 dari proxy/server pada unggah foto sebagai retryable (tetap PENDING), bukan mematikan operasi menjadi REJECTED permanen', async () => {
