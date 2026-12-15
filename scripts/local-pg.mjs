@@ -1,9 +1,49 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const PG_BIN = 'C:\\Program Files\\PostgreSQL\\18\\bin';
-const PG_DATA = resolve(process.cwd(), '.pgdata');
+const DEFAULT_PG_DATA = resolve(process.cwd(), '.pgdata');
+const EXISTING_CLUSTER_VERSION = existsSync(resolve(DEFAULT_PG_DATA, 'PG_VERSION'))
+	? readFileSync(resolve(DEFAULT_PG_DATA, 'PG_VERSION'), 'utf8').trim()
+	: null;
+
+function resolvePgInstall() {
+	if (process.env.LOCAL_PG_BIN) {
+		const out = execFileSync(resolve(process.env.LOCAL_PG_BIN, 'postgres.exe'), ['--version'], {
+			encoding: 'utf8'
+		});
+		const major = out.match(/PostgreSQL\)\s+(\d+)/i)?.[1] || 'unknown';
+		return { binDir: process.env.LOCAL_PG_BIN, major };
+	}
+
+	const pgRoot = 'C:\\Program Files\\PostgreSQL';
+	if (existsSync(pgRoot)) {
+		const versions = readdirSync(pgRoot, { withFileTypes: true })
+			.filter((d) => d.isDirectory() && /^\d+$/.test(d.name))
+			.map((d) => d.name)
+			.filter((ver) => existsSync(resolve(pgRoot, ver, 'bin', 'pg_ctl.exe')))
+			.sort((a, b) => Number(b) - Number(a));
+
+		if (EXISTING_CLUSTER_VERSION && versions.includes(EXISTING_CLUSTER_VERSION)) {
+			return {
+				binDir: resolve(pgRoot, EXISTING_CLUSTER_VERSION, 'bin'),
+				major: EXISTING_CLUSTER_VERSION
+			};
+		}
+		if (versions.length > 0) {
+			return { binDir: resolve(pgRoot, versions[0], 'bin'), major: versions[0] };
+		}
+	}
+
+	return { binDir: 'C:\\Program Files\\PostgreSQL\\18\\bin', major: '18' };
+}
+
+const { binDir: PG_BIN, major: PG_MAJOR } = resolvePgInstall();
+const PG_DATA = process.env.LOCAL_PG_DATA
+	? resolve(process.cwd(), process.env.LOCAL_PG_DATA)
+	: EXISTING_CLUSTER_VERSION && EXISTING_CLUSTER_VERSION !== PG_MAJOR
+		? resolve(process.cwd(), `.pgdata-${PG_MAJOR}`)
+		: DEFAULT_PG_DATA;
 const PG_LOG = resolve(PG_DATA, 'postgres.log');
 const PG_PID = resolve(PG_DATA, 'postmaster.pid');
 const PG_PORT = process.env.LOCAL_PG_PORT || '5433';
@@ -87,6 +127,19 @@ function startCluster() {
 			'-c',
 			`CREATE DATABASE "${PG_DB}";`
 		]);
+		const prismaCli = resolve(process.cwd(), 'node_modules/prisma/build/index.js');
+		if (existsSync(prismaCli)) {
+			console.log(`Applying Prisma migrations to fresh database "${PG_DB}"...`);
+			execFileSync(process.execPath, [prismaCli, 'migrate', 'deploy'], {
+				stdio: 'inherit',
+				env: {
+					...process.env,
+					DATABASE_URL:
+						process.env.DATABASE_URL ||
+						`postgresql://postgres:postgres@127.0.0.1:${PG_PORT}/${PG_DB}?schema=public`
+				}
+			});
+		}
 	}
 }
 

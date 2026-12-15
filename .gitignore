@@ -3,6 +3,7 @@ node_modules/
 
 # Local PostgreSQL data cluster & private evidence storage
 .pgdata/
+.pgdata-*/
 .storage/
 
 # Build & framework output
