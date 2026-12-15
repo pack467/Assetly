@@ -9,7 +9,8 @@ import { AppError } from '$lib/shared/errors';
 import {
 	assertEvidenceNotUsed,
 	validateAndAssertEvidenceUnused,
-	validateEvidenceOwnershipAndPurpose
+	validateEvidenceOwnershipAndPurpose,
+	validateMultiPurposeEvidencesUnused
 } from './evidenceService';
 import { supersedePendingHandoversForLoan } from './handoverService';
 import type { z } from 'zod';
@@ -39,6 +40,9 @@ const LOAN_DETAIL_INCLUDE = {
 				include: { location: true }
 			},
 			returnEvidence: {
+				include: { location: true }
+			},
+			damageEvidence: {
 				include: { location: true }
 			},
 			accessoryChecks: true
@@ -469,7 +473,8 @@ export async function returnLoanItem(
 		);
 	}
 
-	// BR-09: Pengembalian wajib foto kondisi + pilihan kondisi. Bila DAMAGED: catatan kerusakan wajib
+	// BR-09 (S-03): Pengembalian wajib foto kondisi + pilihan kondisi. Bila DAMAGED: catatan kerusakan wajib DAN foto detail kerusakan (purpose = DAMAGE) wajib
+	const normalizedDamageEvidenceId = input.damageEvidenceId?.trim() || null;
 	if (input.returnCondition === 'DAMAGED') {
 		if (!input.damageNote || input.damageNote.trim().length < 3) {
 			throw new AppError(
@@ -478,11 +483,31 @@ export async function returnLoanItem(
 				{ field: 'damageNote' }
 			);
 		}
+		if (!normalizedDamageEvidenceId) {
+			throw new AppError(
+				'EVIDENCE_REQUIRED',
+				'Foto detail kerusakan (damageEvidenceId ber-purpose DAMAGE) wajib disertakan saat mengembalikan barang dalam kondisi rusak (BR-09).',
+				{ field: 'damageEvidenceId' }
+			);
+		}
+		if (normalizedDamageEvidenceId === input.evidenceId) {
+			throw new AppError(
+				'DUPLICATE_OPERATION',
+				'Foto detail kerusakan harus berupa foto terpisah dari foto kondisi umum pengembalian (BR-09).',
+				{ evidenceId: normalizedDamageEvidenceId }
+			);
+		}
 	}
 
-	const evidence = await db.evidence.findUnique({
-		where: { id: input.evidenceId }
+	const precheckIds = normalizedDamageEvidenceId
+		? [input.evidenceId, normalizedDamageEvidenceId]
+		: [input.evidenceId];
+	const precheckEvidences = await db.evidence.findMany({
+		where: { id: { in: precheckIds } }
 	});
+	const precheckMap = new Map(precheckEvidences.map((ev) => [ev.id, ev]));
+
+	const evidence = precheckMap.get(input.evidenceId);
 	if (!evidence) {
 		throw new AppError('EVIDENCE_REQUIRED', 'Foto bukti pengembalian tidak ditemukan.');
 	}
@@ -493,6 +518,21 @@ export async function returnLoanItem(
 		expectedPurpose: 'RETURN',
 		actionLabel: 'pengembalian'
 	});
+
+	if (normalizedDamageEvidenceId) {
+		const damageEv = precheckMap.get(normalizedDamageEvidenceId);
+		if (!damageEv) {
+			throw new AppError('EVIDENCE_REQUIRED', 'Foto detail kerusakan tidak ditemukan.', {
+				field: 'damageEvidenceId'
+			});
+		}
+		validateEvidenceOwnershipAndPurpose({
+			evidences: [damageEv],
+			actor,
+			expectedPurpose: 'DAMAGE',
+			actionLabel: 'detail kerusakan'
+		});
+	}
 
 	const nextAssetStatus = input.returnCondition === 'DAMAGED' ? 'DAMAGED' : 'AVAILABLE';
 	if (!isValidAssetStatusTransition(existingItem.asset.status, nextAssetStatus)) {
@@ -553,12 +593,25 @@ export async function returnLoanItem(
 			);
 		}
 
-		// 2. Kunci & pastikan satu Evidence hanya boleh dipakai sekali di dalam transaksi (L4)
-		await validateAndAssertEvidenceUnused(tx, {
+		// 2. Kunci & pastikan Evidence pengembalian (dan foto detail kerusakan bila ada) sekali pakai di L4
+		await validateMultiPurposeEvidencesUnused(tx, {
 			actor,
-			evidenceIds: [input.evidenceId],
-			expectedPurpose: 'RETURN',
-			actionLabel: 'pengembalian'
+			entries: [
+				{
+					evidenceId: input.evidenceId,
+					expectedPurpose: 'RETURN',
+					actionLabel: 'pengembalian'
+				},
+				...(normalizedDamageEvidenceId
+					? [
+							{
+								evidenceId: normalizedDamageEvidenceId,
+								expectedPurpose: 'DAMAGE' as const,
+								actionLabel: 'detail kerusakan'
+							}
+						]
+					: [])
+			]
 		});
 
 		// 3. Klaim atomik pengembalian LoanItem (returnedAt: null)
@@ -571,6 +624,7 @@ export async function returnLoanItem(
 				returnedAt: now,
 				returnCondition: input.returnCondition,
 				returnEvidenceId: input.evidenceId,
+				damageEvidenceId: input.returnCondition === 'DAMAGED' ? normalizedDamageEvidenceId : null,
 				damageNote: input.damageNote?.trim() || null
 			}
 		});
@@ -641,6 +695,8 @@ export async function returnLoanItem(
 			after: {
 				returnedAt: now.toISOString(),
 				returnCondition: input.returnCondition,
+				returnEvidenceId: input.evidenceId,
+				damageEvidenceId: input.returnCondition === 'DAMAGED' ? normalizedDamageEvidenceId : null,
 				damageNote: input.damageNote?.trim() || null,
 				assetStatus: nextAssetStatus
 			},
@@ -1027,6 +1083,9 @@ export async function listLoans(
 					: null,
 				returnSignedUrl: item.returnEvidence
 					? createEvidenceSignedUrl(item.returnEvidence.id, item.returnEvidence.imageKey).url
+					: null,
+				damageSignedUrl: item.damageEvidence
+					? createEvidenceSignedUrl(item.damageEvidence.id, item.damageEvidence.imageKey).url
 					: null
 			}))
 		};
@@ -1082,6 +1141,9 @@ export async function getLoanDetail(actor: PolicyUser | null | undefined, loanId
 					: null,
 				returnSignedUrl: item.returnEvidence
 					? createEvidenceSignedUrl(item.returnEvidence.id, item.returnEvidence.imageKey).url
+					: null,
+				damageSignedUrl: item.damageEvidence
+					? createEvidenceSignedUrl(item.damageEvidence.id, item.damageEvidence.imageKey).url
 					: null
 			}))
 		}

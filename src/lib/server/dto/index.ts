@@ -245,6 +245,12 @@ export function mapLoanRecordDto<T extends Record<string, unknown> | null | unde
 					itemClone.returnEvidence as Record<string, unknown>
 				);
 			}
+			if (itemClone.damageEvidence && typeof itemClone.damageEvidence === 'object') {
+				itemClone.damageEvidence = mapEvidenceDto(
+					actor,
+					itemClone.damageEvidence as Record<string, unknown>
+				);
+			}
 			return itemClone;
 		});
 	}

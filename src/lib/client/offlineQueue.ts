@@ -30,7 +30,7 @@ export type OfflineOpType =
 export type OfflineSyncState = 'PENDING' | 'SYNCING' | 'ACCEPTED' | 'CONFLICT' | 'REJECTED';
 
 export interface PendingEvidencePayload {
-	purpose: 'CHECKOUT' | 'RETURN' | 'HANDOVER';
+	purpose: 'CHECKOUT' | 'RETURN' | 'DAMAGE' | 'HANDOVER';
 	captureSource: 'CAMERA';
 	takenAtDevice: string;
 	gpsAvailable: boolean;
@@ -41,6 +41,9 @@ export interface PendingEvidencePayload {
 	locationId: string | null;
 	imageBase64: string;
 	mimeType: 'image/jpeg';
+	/** Opsional: indeks item keranjang (0..N-1) atau target field ('damageEvidenceId') untuk multi-foto offline */
+	targetItemIndex?: number | null;
+	targetField?: 'evidenceId' | 'damageEvidenceId' | 'checkoutEvidenceId' | null;
 	/** Diisi setelah foto berhasil diunggah ke POST /api/v1/evidence agar retry tidak mengunggah ulang */
 	uploadedEvidenceId?: string | null;
 }
@@ -57,6 +60,8 @@ export interface OfflineQueueItem {
 	clientCreatedAt: string;
 	payload: Record<string, unknown>;
 	pendingEvidence: PendingEvidencePayload | null;
+	/** Daftar foto bukti tambahan untuk keranjang multi-barang (S-11) atau foto detail kerusakan (S-03) */
+	pendingEvidences?: PendingEvidencePayload[] | null;
 	syncState: OfflineSyncState;
 	retryCount: number;
 	nextRetryAt: number | null;

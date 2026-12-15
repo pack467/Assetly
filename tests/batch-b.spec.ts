@@ -412,8 +412,9 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 			});
 			const item1Id = loan1.loan.items[0].id;
 
-			const [evRetOfficer, evRetBorrower] = await Promise.all([
+			const [evRetOfficer, evDmgOfficer, evRetBorrower] = await Promise.all([
 				mintEvidence(officerActor, 'RETURN'),
+				mintEvidence(officerActor, 'DAMAGE'),
 				mintEvidence(borrowerA, 'RETURN')
 			]);
 
@@ -421,7 +422,8 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 				returnLoanItem(officerActor, item1Id, {
 					returnCondition: 'DAMAGED',
 					damageNote: 'Engsel layar patah saat dikembalikan',
-					evidenceId: evRetOfficer.id
+					evidenceId: evRetOfficer.id,
+					damageEvidenceId: evDmgOfficer.id
 				}),
 				returnLoanItem(borrowerA, item1Id, {
 					returnCondition: 'NORMAL',

@@ -36,6 +36,7 @@ export interface EnqueueOperationInput {
 	clientCreatedAt?: string;
 	payload: Record<string, unknown>;
 	pendingEvidence?: PendingEvidencePayload | null;
+	pendingEvidences?: PendingEvidencePayload[] | null;
 }
 
 export interface SyncRunOutcome {
@@ -141,6 +142,9 @@ export async function enqueueOfflineOperation(
 		clientCreatedAt,
 		payload: { ...input.payload },
 		pendingEvidence: input.pendingEvidence ? { ...input.pendingEvidence } : null,
+		pendingEvidences: input.pendingEvidences
+			? input.pendingEvidences.map((ev) => ({ ...ev }))
+			: null,
 		syncState: 'PENDING',
 		retryCount: 0,
 		nextRetryAt: null,
@@ -161,15 +165,29 @@ export async function enqueueOfflineOperation(
 function attachEvidenceIdToPayload(
 	type: OfflineOpType,
 	payload: Record<string, unknown>,
-	evidenceId: string
+	evidenceId: string,
+	options: {
+		targetItemIndex?: number | null;
+		targetField?: 'evidenceId' | 'damageEvidenceId' | 'checkoutEvidenceId' | null;
+	} = {}
 ): Record<string, unknown> {
 	const nextPayload = JSON.parse(JSON.stringify(payload)) as Record<string, unknown>;
 
+	if (options.targetField === 'damageEvidenceId') {
+		nextPayload.damageEvidenceId = evidenceId;
+		return nextPayload;
+	}
+
 	if (type === 'LOAN_CREATE') {
 		if (Array.isArray(nextPayload.items) && nextPayload.items.length > 0) {
+			const targetIdx =
+				typeof options.targetItemIndex === 'number' && options.targetItemIndex >= 0
+					? options.targetItemIndex
+					: 0;
 			nextPayload.items = nextPayload.items.map((rawItem, idx) => {
 				const item = { ...(rawItem as Record<string, unknown>) };
-				if (idx === 0 || !item.checkoutEvidenceId) {
+				// S-11: Hanya pasang checkoutEvidenceId ke item yang bersesuaian (satu foto unik per LoanItem)
+				if (idx === targetIdx) {
 					item.checkoutEvidenceId = evidenceId;
 				}
 				return item;
@@ -183,6 +201,96 @@ function attachEvidenceIdToPayload(
 	// LOAN_RETURN, HANDOVER_CREATE, HANDOVER_CONFIRM memakai field `evidenceId`
 	nextPayload.evidenceId = evidenceId;
 	return nextPayload;
+}
+
+async function uploadSinglePendingEvidence(
+	api: MobileApiClient,
+	ev: PendingEvidencePayload
+): Promise<
+	| { ok: true; uploadedEvidenceId: string }
+	| { ok: false; permanentReject: true; errorCode: string | null; friendlyMsg: string }
+> {
+	const cleanedBase64 = ev.imageBase64.trim().replace(/^data:[^;]+;base64,/i, '');
+	let photoBytes: Uint8Array<ArrayBuffer>;
+	if (typeof Buffer !== 'undefined') {
+		const decoded = Buffer.from(cleanedBase64, 'base64');
+		photoBytes = new Uint8Array(decoded.byteLength);
+		photoBytes.set(decoded);
+	} else {
+		const binaryStr = atob(cleanedBase64);
+		photoBytes = new Uint8Array(binaryStr.length);
+		for (let i = 0; i < binaryStr.length; i++) {
+			photoBytes[i] = binaryStr.charCodeAt(i);
+		}
+	}
+
+	const mimeType = ev.mimeType || 'image/jpeg';
+	const formData = new FormData();
+	const photoBlob =
+		typeof File !== 'undefined'
+			? new File([photoBytes], 'evidence.jpg', { type: mimeType })
+			: new Blob([photoBytes], { type: mimeType });
+	formData.set('file', photoBlob, 'evidence.jpg');
+	formData.set('purpose', ev.purpose);
+	formData.set('captureSource', ev.captureSource);
+	formData.set('takenAtDevice', ev.takenAtDevice);
+	formData.set('uploadedAtDevice', new Date().toISOString());
+	formData.set('gpsAvailable', String(ev.gpsAvailable));
+	if (ev.latitude !== null && ev.latitude !== undefined) {
+		formData.set('latitude', String(ev.latitude));
+	}
+	if (ev.longitude !== null && ev.longitude !== undefined) {
+		formData.set('longitude', String(ev.longitude));
+	}
+	if (ev.accuracyM !== null && ev.accuracyM !== undefined) {
+		formData.set('accuracyM', String(ev.accuracyM));
+	}
+	formData.set('isMockLocation', String(ev.isMockLocation));
+	if (ev.locationId) {
+		formData.set('locationId', ev.locationId);
+	}
+
+	const evRes = await api.post('/api/v1/evidence', formData);
+
+	if (!evRes.ok) {
+		let evErrorBody: ApiErrorShape | null = null;
+		try {
+			evErrorBody = (await evRes.json()) as ApiErrorShape;
+		} catch {
+			// Abaikan jika bukan JSON
+		}
+
+		const errObj = evErrorBody?.error;
+		const errCode = errObj?.code ?? null;
+
+		if (
+			evRes.status >= 400 &&
+			evRes.status < 500 &&
+			evRes.status !== 401 &&
+			evRes.status !== 408 &&
+			evRes.status !== 413 &&
+			evRes.status !== 426 &&
+			evRes.status !== 429
+		) {
+			const friendlyMsg = formatFriendlyErrorMessage(
+				evErrorBody,
+				'Foto bukti ditolak oleh server.'
+			);
+			return {
+				ok: false,
+				permanentReject: true,
+				errorCode: errCode,
+				friendlyMsg
+			};
+		}
+
+		throw new Error(
+			formatFriendlyErrorMessage(evErrorBody, `Gagal mengunggah foto bukti (HTTP ${evRes.status}).`)
+		);
+	}
+
+	const evData = (await evRes.json()) as { evidence: { id: string } };
+	return { ok: true, uploadedEvidenceId: evData.evidence.id };
 }
 
 let inFlightSyncPromise: Promise<SyncRunOutcome> | null = null;
@@ -259,123 +367,116 @@ async function executeSyncPendingOperations(
 		await storage.put(item);
 
 		try {
-			// LANGKAH 1: Unggah foto bukti di latar belakang sebagai FormData biner (menghindari pembengkakan ukuran +33% Base64 JSON)
+			// LANGKAH 1: Unggah foto bukti utama & daftar foto tambahan (keranjang multi-barang S-11 / detail kerusakan S-03) sebagai FormData biner
+			let permanentEvidenceRejection: {
+				errorCode: string | null;
+				friendlyMsg: string;
+			} | null = null;
+
 			if (item.pendingEvidence && !item.pendingEvidence.uploadedEvidenceId) {
-				const ev = item.pendingEvidence;
-				const cleanedBase64 = ev.imageBase64.trim().replace(/^data:[^;]+;base64,/i, '');
-				let photoBytes: Uint8Array<ArrayBuffer>;
-				if (typeof Buffer !== 'undefined') {
-					const decoded = Buffer.from(cleanedBase64, 'base64');
-					photoBytes = new Uint8Array(decoded.byteLength);
-					photoBytes.set(decoded);
+				const uploadRes = await uploadSinglePendingEvidence(api, item.pendingEvidence);
+				if (!uploadRes.ok) {
+					permanentEvidenceRejection = uploadRes;
 				} else {
-					const binaryStr = atob(cleanedBase64);
-					photoBytes = new Uint8Array(binaryStr.length);
-					for (let i = 0; i < binaryStr.length; i++) {
-						photoBytes[i] = binaryStr.charCodeAt(i);
-					}
+					const uploadedEvidenceId = uploadRes.uploadedEvidenceId;
+					item = {
+						...item,
+						pendingEvidence: {
+							...item.pendingEvidence,
+							uploadedEvidenceId
+						},
+						payload: attachEvidenceIdToPayload(item.type, item.payload, uploadedEvidenceId, {
+							targetItemIndex: item.pendingEvidence.targetItemIndex,
+							targetField: item.pendingEvidence.targetField
+						})
+					};
+					await storage.put(item);
 				}
-
-				const mimeType = ev.mimeType || 'image/jpeg';
-				const formData = new FormData();
-				const photoBlob =
-					typeof File !== 'undefined'
-						? new File([photoBytes], 'evidence.jpg', { type: mimeType })
-						: new Blob([photoBytes], { type: mimeType });
-				formData.set('file', photoBlob, 'evidence.jpg');
-				formData.set('purpose', ev.purpose);
-				formData.set('captureSource', ev.captureSource);
-				formData.set('takenAtDevice', ev.takenAtDevice);
-				formData.set('uploadedAtDevice', new Date().toISOString());
-				formData.set('gpsAvailable', String(ev.gpsAvailable));
-				if (ev.latitude !== null && ev.latitude !== undefined) {
-					formData.set('latitude', String(ev.latitude));
-				}
-				if (ev.longitude !== null && ev.longitude !== undefined) {
-					formData.set('longitude', String(ev.longitude));
-				}
-				if (ev.accuracyM !== null && ev.accuracyM !== undefined) {
-					formData.set('accuracyM', String(ev.accuracyM));
-				}
-				formData.set('isMockLocation', String(ev.isMockLocation));
-				if (ev.locationId) {
-					formData.set('locationId', ev.locationId);
-				}
-
-				const evRes = await api.post('/api/v1/evidence', formData);
-
-				if (!evRes.ok) {
-					let evErrorBody: ApiErrorShape | null = null;
-					try {
-						evErrorBody = (await evRes.json()) as ApiErrorShape;
-					} catch {
-						// Abaikan jika bukan JSON
-					}
-
-					const errObj = evErrorBody?.error;
-					const errCode = errObj?.code ?? null;
-
-					// Jika error 4xx permanen (validasi foto gagal, mock location diblokir, forbidden), tandai REJECTED.
-					// Status 401 (sesi kedaluwarsa), 408 (timeout), 413 (batas body server/proxy sementara, K-03),
-					// 426 (butuh update aplikasi), dan 429 (rate limit) diperlakukan retryable agar foto antrean tidak mati permanen.
-					if (
-						evRes.status >= 400 &&
-						evRes.status < 500 &&
-						evRes.status !== 401 &&
-						evRes.status !== 408 &&
-						evRes.status !== 413 &&
-						evRes.status !== 426 &&
-						evRes.status !== 429
-					) {
-						rejected++;
-						const friendlyMsg = formatFriendlyErrorMessage(
-							evErrorBody,
-							'Foto bukti ditolak oleh server.'
-						);
-						item = {
-							...item,
-							syncState: 'REJECTED',
-							errorCode: errCode ?? 'VALIDATION_ERROR',
-							conflictReason: formatLaymanConflictGuidance(item.type, errCode, friendlyMsg),
-							lastError: friendlyMsg,
-							nextRetryAt: null
-						};
-						await storage.put(item);
-						continue;
-					}
-
-					// Jika error 5xx atau 429, jadwalkan retry dengan exponential backoff
-					throw new Error(
-						formatFriendlyErrorMessage(
-							evErrorBody,
-							`Gagal mengunggah foto bukti (HTTP ${evRes.status}).`
-						)
-					);
-				}
-
-				const evData = (await evRes.json()) as { evidence: { id: string } };
-				const uploadedEvidenceId = evData.evidence.id;
-
-				// Simpan uploadedEvidenceId terlebih dahulu agar jika langkah /api/v1/sync gagal, foto tidak diunggah dua kali!
-				item = {
-					...item,
-					pendingEvidence: {
-						...item.pendingEvidence,
-						uploadedEvidenceId
-					},
-					payload: attachEvidenceIdToPayload(item.type, item.payload, uploadedEvidenceId)
-				};
-				await storage.put(item);
 			} else if (item.pendingEvidence?.uploadedEvidenceId) {
-				// Pastikan evidenceId sudah terpasang di payload dari percobaan sebelumnya
 				item = {
 					...item,
 					payload: attachEvidenceIdToPayload(
 						item.type,
 						item.payload,
-						item.pendingEvidence.uploadedEvidenceId
+						item.pendingEvidence.uploadedEvidenceId,
+						{
+							targetItemIndex: item.pendingEvidence.targetItemIndex,
+							targetField: item.pendingEvidence.targetField
+						}
 					)
 				};
+			}
+
+			if (
+				!permanentEvidenceRejection &&
+				Array.isArray(item.pendingEvidences) &&
+				item.pendingEvidences.length > 0
+			) {
+				const updatedList = item.pendingEvidences.map((ev) => ({ ...ev }));
+				for (let evIdx = 0; evIdx < updatedList.length; evIdx++) {
+					const currentEv = updatedList[evIdx];
+					const resolvedTargetIdx =
+						currentEv.targetItemIndex !== undefined && currentEv.targetItemIndex !== null
+							? currentEv.targetItemIndex
+							: evIdx;
+
+					if (!currentEv.uploadedEvidenceId) {
+						const uploadRes = await uploadSinglePendingEvidence(api, currentEv);
+						if (!uploadRes.ok) {
+							permanentEvidenceRejection = uploadRes;
+							break;
+						}
+						updatedList[evIdx] = {
+							...currentEv,
+							uploadedEvidenceId: uploadRes.uploadedEvidenceId
+						};
+						item = {
+							...item,
+							pendingEvidences: updatedList,
+							payload: attachEvidenceIdToPayload(
+								item.type,
+								item.payload,
+								uploadRes.uploadedEvidenceId,
+								{
+									targetItemIndex: resolvedTargetIdx,
+									targetField: currentEv.targetField
+								}
+							)
+						};
+						await storage.put(item);
+					} else {
+						item = {
+							...item,
+							payload: attachEvidenceIdToPayload(
+								item.type,
+								item.payload,
+								currentEv.uploadedEvidenceId,
+								{
+									targetItemIndex: resolvedTargetIdx,
+									targetField: currentEv.targetField
+								}
+							)
+						};
+					}
+				}
+			}
+
+			if (permanentEvidenceRejection) {
+				rejected++;
+				item = {
+					...item,
+					syncState: 'REJECTED',
+					errorCode: permanentEvidenceRejection.errorCode ?? 'VALIDATION_ERROR',
+					conflictReason: formatLaymanConflictGuidance(
+						item.type,
+						permanentEvidenceRejection.errorCode,
+						permanentEvidenceRejection.friendlyMsg
+					),
+					lastError: permanentEvidenceRejection.friendlyMsg,
+					nextRetryAt: null
+				};
+				await storage.put(item);
+				continue;
 			}
 
 			// LANGKAH 2: Kirim operasi ke POST /api/v1/sync lewat mobileApi
@@ -435,6 +536,12 @@ async function executeSyncPendingOperations(
 								...item.pendingEvidence,
 								imageBase64: ''
 							}
+						: null,
+					pendingEvidences: item.pendingEvidences
+						? item.pendingEvidences.map((ev) => ({
+								...ev,
+								imageBase64: ''
+							}))
 						: null,
 					lastError: null,
 					conflictReason: null,

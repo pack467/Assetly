@@ -736,10 +736,12 @@ describe('M2 Tahap 2A: Bukti Foto, Penilaian Risiko, Peminjaman, Konkurensi Para
 				})
 			).rejects.toMatchObject({ code: 'VALIDATION_ERROR', status: 400 });
 
-			// 4. Pengembalian DAMAGED dengan catatan kerusakan -> Asset menjadi DAMAGED & Loan COMPLETED
+			// 4. Pengembalian DAMAGED dengan catatan kerusakan + foto detail kerusakan (BR-09) -> Asset menjadi DAMAGED & Loan COMPLETED
+			const damageEv = await createTestEvidence(borrower1, 'DAMAGE');
 			const returned = await returnLoanItem(borrower1, loanItemId, {
 				returnCondition: 'DAMAGED',
 				evidenceId: returnEv.id,
+				damageEvidenceId: damageEv.id,
 				damageNote: 'Lensa proyektor retak di bagian tepi'
 			});
 			expect(returned.asset.status).toBe('DAMAGED');

@@ -397,26 +397,72 @@ export async function validateAndAssertEvidenceUnused(
 ): Promise<void> {
 	if (params.evidenceIds.length === 0) return;
 
-	// Kunci evidenceId ASC terlebih dahulu sebelum membaca dan memvalidasi status pemakaiannya
-	await lockEvidences(tx, params.evidenceIds);
-
-	const evidences = await tx.evidence.findMany({
-		where: { id: { in: params.evidenceIds } }
+	await validateMultiPurposeEvidencesUnused(tx, {
+		actor: params.actor,
+		entries: params.evidenceIds.map((evidenceId) => ({
+			evidenceId,
+			expectedPurpose: params.expectedPurpose,
+			actionLabel: params.actionLabel
+		}))
 	});
+}
 
-	if (evidences.length !== params.evidenceIds.length) {
-		throw new AppError(
-			'EVIDENCE_REQUIRED',
-			`Data foto bukti ${params.actionLabel} tidak ditemukan.`
-		);
+/**
+ * Mengunci sekumpulan Evidence berbeda purpose sekaligus dalam urutan kanonis evidenceId ASC (L4),
+ * memvalidasi masing-masing purpose + kepemilikan + aturan MOCK_LOCATION, serta memastikan sekali pakai.
+ */
+export async function validateMultiPurposeEvidencesUnused(
+	tx: DbTx,
+	params: {
+		actor: PolicyUser;
+		entries: Array<{
+			evidenceId: string;
+			expectedPurpose: EvidencePurpose;
+			actionLabel: string;
+		}>;
+	}
+): Promise<void> {
+	if (params.entries.length === 0) return;
+
+	const allIds: string[] = [];
+	const seen = new Set<string>();
+	for (const entry of params.entries) {
+		const trimmed = entry.evidenceId.trim();
+		if (seen.has(trimmed)) {
+			throw new AppError(
+				'DUPLICATE_OPERATION',
+				'Satu foto bukti (Evidence) hanya boleh dipakai sekali dan tidak boleh dipakai ganda dalam satu transaksi.',
+				{ evidenceId: trimmed }
+			);
+		}
+		seen.add(trimmed);
+		allIds.push(trimmed);
 	}
 
-	validateEvidenceOwnershipAndPurpose({
-		evidences,
-		actor: params.actor,
-		expectedPurpose: params.expectedPurpose,
-		actionLabel: params.actionLabel
-	});
+	// Kunci seluruh evidenceId ASC sekaligus (L4) agar bebas pelanggaran urutan lock L0->L5
+	await lockEvidences(tx, allIds);
 
-	await verifyEvidenceNotReferencedInDb(tx, params.evidenceIds);
+	const evidences = await tx.evidence.findMany({
+		where: { id: { in: allIds } }
+	});
+	const evMap = new Map(evidences.map((ev) => [ev.id, ev]));
+
+	for (const entry of params.entries) {
+		const ev = evMap.get(entry.evidenceId.trim());
+		if (!ev) {
+			throw new AppError(
+				'EVIDENCE_REQUIRED',
+				`Data foto bukti ${entry.actionLabel} tidak ditemukan.`,
+				{ evidenceId: entry.evidenceId }
+			);
+		}
+		validateEvidenceOwnershipAndPurpose({
+			evidences: [ev],
+			actor: params.actor,
+			expectedPurpose: entry.expectedPurpose,
+			actionLabel: entry.actionLabel
+		});
+	}
+
+	await verifyEvidenceNotReferencedInDb(tx, allIds);
 }

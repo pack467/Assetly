@@ -97,6 +97,12 @@
 	// State Form Kembali
 	let returnCondition = $state<'NORMAL' | 'DAMAGED'>('NORMAL');
 	let damageNote = $state('');
+	let damageVideoEl = $state<HTMLVideoElement | null>(null);
+	let damageCameraOpen = $state(false);
+	let damageCameraError = $state('');
+	let damageStream: MediaStream | null = null;
+	let capturedDamageDataUrl = $state<string | null>(null);
+	let capturedDamageTakenAt = $state<string | null>(null);
 	let returnChecks = $state<
 		Array<{ id?: string; name: string; quantity: number; returnOk: boolean }>
 	>([]);
@@ -312,6 +318,90 @@
 		cameraOpen = false;
 	}
 
+	function stopDamageCameraStream() {
+		if (damageStream) {
+			for (const track of damageStream.getTracks()) {
+				track.stop();
+			}
+			damageStream = null;
+		}
+		damageCameraOpen = false;
+	}
+
+	async function openDamageEvidenceCamera() {
+		damageCameraError = '';
+		capturedDamageDataUrl = null;
+		capturedDamageTakenAt = null;
+
+		if (!navigator.mediaDevices?.getUserMedia) {
+			damageCameraError =
+				'Kamera tidak dapat diakses. Izinkan akses kamera langsung pada browser/aplikasi (BR-04).';
+			return;
+		}
+
+		try {
+			damageStream = await navigator.mediaDevices.getUserMedia({
+				video: {
+					facingMode: { ideal: 'environment' },
+					width: { ideal: 1280 },
+					height: { ideal: 960 }
+				},
+				audio: false
+			});
+			damageCameraOpen = true;
+
+			setTimeout(() => {
+				if (damageVideoEl && damageStream) {
+					damageVideoEl.srcObject = damageStream;
+					damageVideoEl.play().catch(() => {});
+				}
+			}, 50);
+		} catch {
+			damageCameraError =
+				'Izin kamera ditolak atau kamera tidak ditemukan untuk memotret detail kerusakan.';
+		}
+	}
+
+	function captureDamagePhotoWithWatermark() {
+		if (!damageVideoEl || !scanData) return;
+		const srcW = damageVideoEl.videoWidth || 1280;
+		const srcH = damageVideoEl.videoHeight || 960;
+		const { width, height } = computeCompressedDimensions(srcW, srcH, 1280);
+
+		const canvas = document.createElement('canvas');
+		canvas.width = width;
+		canvas.height = height;
+		const ctx = canvas.getContext('2d');
+		if (!ctx) return;
+
+		ctx.drawImage(damageVideoEl, 0, 0, width, height);
+
+		const now = new Date();
+		const selectedLocName =
+			locations.find((l) => l.id === selectedLocationId)?.name ??
+			scanData.asset.homeLocation?.name ??
+			'Lokasi belum dipilih';
+
+		const lines = formatWatermarkLines({
+			actionLabel: 'DETAIL KERUSAKAN',
+			assetName: scanData.asset.name,
+			assetCode: scanData.asset.code,
+			userName: currentUserName,
+			takenAt: now,
+			gpsAvailable,
+			latitude,
+			longitude,
+			accuracyM,
+			locationName: selectedLocName
+		});
+
+		drawWatermarkToContext(ctx, width, height, lines);
+
+		capturedDamageDataUrl = canvas.toDataURL('image/jpeg', DEFAULT_JPEG_QUALITY);
+		capturedDamageTakenAt = now.toISOString();
+		stopDamageCameraStream();
+	}
+
 	function capturePhotoWithWatermark() {
 		if (!videoEl || !scanData) return;
 		const srcW = videoEl.videoWidth || 1280;
@@ -457,6 +547,12 @@
 			return;
 		}
 
+		if (returnCondition === 'DAMAGED' && (!capturedDamageDataUrl || !capturedDamageTakenAt)) {
+			errorMsg =
+				'Karena kondisi barang dipilih Rusak, Anda wajib mengambil Foto Detail Kerusakan dari kamera terlebih dahulu (BR-09).';
+			return;
+		}
+
 		if (!gpsAvailable && !selectedLocationId) {
 			errorMsg = 'Karena GPS tidak tersedia, Anda wajib memilih Lokasi Resmi dari daftar (BR-06).';
 			return;
@@ -500,7 +596,26 @@
 					locationId: selectedLocationId || null,
 					imageBase64: capturedDataUrl,
 					mimeType: 'image/jpeg'
-				}
+				},
+				pendingEvidences:
+					returnCondition === 'DAMAGED' && capturedDamageDataUrl && capturedDamageTakenAt
+						? [
+								{
+									purpose: 'DAMAGE',
+									captureSource: 'CAMERA',
+									takenAtDevice: capturedDamageTakenAt,
+									gpsAvailable,
+									latitude: gpsAvailable ? latitude : null,
+									longitude: gpsAvailable ? longitude : null,
+									accuracyM: gpsAvailable ? accuracyM : null,
+									isMockLocation,
+									locationId: selectedLocationId || null,
+									imageBase64: capturedDamageDataUrl,
+									mimeType: 'image/jpeg',
+									targetField: 'damageEvidenceId'
+								}
+							]
+						: null
 			});
 
 			// 2. Picu unggah foto & sinkronisasi di latar belakang
@@ -511,6 +626,7 @@
 				successBanner = `Barang ${scanData.asset.code} berhasil dikembalikan dan tersinkron ke server (${returnCondition === 'DAMAGED' ? 'Dilaporkan Rusak' : 'Kondisi Normal'}).`;
 				activeMode = 'info';
 				capturedDataUrl = null;
+				capturedDamageDataUrl = null;
 				await loadAssetAndMeta();
 			} else if (latestEntry?.syncState === 'CONFLICT' || latestEntry?.syncState === 'REJECTED') {
 				errorMsg =
@@ -521,6 +637,7 @@
 				queuedBanner = `Tersimpan di Antrean Lokal HP! Data pengembalian ${scanData.asset.code} beserta foto bukti sudah aman di HP dan akan diunggah otomatis begitu sinyal kembali.`;
 				activeMode = 'info';
 				capturedDataUrl = null;
+				capturedDamageDataUrl = null;
 			}
 		} catch (err) {
 			errorMsg =
@@ -539,6 +656,7 @@
 
 	onDestroy(() => {
 		stopCameraStream();
+		stopDamageCameraStream();
 	});
 </script>
 
@@ -953,6 +1071,60 @@
 									class="mt-1.5 w-full rounded-xl border border-red-300 px-4 py-3 text-base"
 								></textarea>
 							</div>
+
+							<div class="space-y-3 rounded-xl border border-red-200 bg-red-50/70 p-3.5">
+								<div class="text-sm font-bold text-red-900">
+									Foto Detail Kerusakan (Wajib Kamera Langsung - BR-09)
+								</div>
+								{#if damageCameraError}
+									<div class="rounded-lg border border-red-300 bg-white p-2.5 text-xs text-red-700">
+										{damageCameraError}
+									</div>
+								{/if}
+								{#if capturedDamageDataUrl}
+									<div class="space-y-2">
+										<img
+											src={capturedDamageDataUrl}
+											alt="Foto detail kerusakan ber-watermark"
+											class="w-full rounded-xl border border-red-300"
+										/>
+										<button
+											type="button"
+											onclick={openDamageEvidenceCamera}
+											class="w-full rounded-xl border border-red-300 bg-white px-4 py-2.5 text-xs font-bold text-red-800"
+										>
+											Foto Ulang Detail Kerusakan
+										</button>
+									</div>
+								{:else if damageCameraOpen}
+									<div class="space-y-2">
+										<div class="overflow-hidden rounded-xl bg-black">
+											<video
+												bind:this={damageVideoEl}
+												autoplay
+												playsinline
+												muted
+												class="aspect-4/3 w-full object-cover"
+											></video>
+										</div>
+										<button
+											type="button"
+											onclick={captureDamagePhotoWithWatermark}
+											class="w-full rounded-xl bg-red-700 px-4 py-3.5 text-sm font-extrabold text-white"
+										>
+											AMBIL FOTO DETAIL KERUSAKAN
+										</button>
+									</div>
+								{:else}
+									<button
+										type="button"
+										onclick={openDamageEvidenceCamera}
+										class="w-full rounded-xl bg-red-800 px-4 py-3 text-xs font-bold text-white"
+									>
+										Buka Kamera Foto Detail Kerusakan
+									</button>
+								{/if}
+							</div>
 						{/if}
 
 						{#if returnChecks.length > 0}
@@ -973,7 +1145,9 @@
 
 						<button
 							type="submit"
-							disabled={submitting || !capturedDataUrl}
+							disabled={submitting ||
+								!capturedDataUrl ||
+								(returnCondition === 'DAMAGED' && !capturedDamageDataUrl)}
 							class="w-full rounded-xl bg-slate-900 px-5 py-4 text-base font-extrabold text-white shadow-xs active:bg-slate-800 disabled:opacity-50"
 						>
 							{submitting ? 'Memproses Pengembalian...' : 'KIRIM PENGEMBALIAN'}
