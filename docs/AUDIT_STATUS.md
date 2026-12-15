@@ -28,11 +28,11 @@
 
 | Tingkat | Total | `SELESAI` | `SEBAGIAN` | `BELUM` | `TIDAK RELEVAN LAGI` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **KRITIS (`K`)** | **4** | 3 | 0 | 1 | 0 |
+| **KRITIS (`K`)** | **4** | 4 | 0 | 0 | 0 |
 | **TINGGI (`T`)** | **8** | 3 | 1 | 4 | 0 |
 | **SEDANG (`S`)** | **12** | 3 | 2 | 7 | 0 |
 | **RENDAH (`R`)** | **15** | 1 | 2 | 12 | 0 |
-| **JUMLAH** | **39** | **10** | **5** | **24** | **0** |
+| **JUMLAH** | **39** | **11** | **5** | **23** | **0** |
 
 ---
 
@@ -45,7 +45,7 @@
 | **K-01** | Regresi working tree pada `returnLoanItem`, `assertEvidenceNotUsed`, dan filter `ACTIVE` handover | KRITIS | **SELESAI** | Working tree bersih; klaim atomik `updateMany({ where: { id: loanItemId, returnedAt: null } })` + `lockLoan` di `src/lib/server/services/loanService.ts:509,567-585` (commit `7623c4f`); validasi bukti tunggal + `SHIFT_FORCE_CLOSED_BY_ADMIN` dipusatkan di `src/lib/server/services/evidenceService.ts:253-272,357-390` (commit `7001315`); filter `loan: { status: 'ACTIVE' }` di `src/lib/server/services/handoverService.ts:734` & `loanService.ts:1113,1116` (commit `374c097`). Diuji di `tests/m2a.spec.ts` & `tests/batch-b.spec.ts:262,406,645`. | Tidak ada perubahan logika lagi (perapian format Prettier tercakup di `R-13`). |
 | **K-02** | `BORROWER` dapat melihat semua serah terima belum terkonfirmasi milik orang lain (`OR` tertimpa) | KRITIS | **SELESAI** | Diperbaiki di `src/lib/server/services/handoverService.ts:721-741` dengan menggabungkan `roleFilter`, `loanId`, dan `unconfirmedOnly` melalui `AND`, serta menghapus `email` pihak lain untuk `BORROWER` melalui `mapParticipantSummaryDto` di `src/lib/server/dto/index.ts:28-43,193-201,269-275`. Diuji lulus oleh `[K-02]` di `tests/audit-open-regressions.spec.ts`. | Sudah tuntas. |
 | **K-03** | Unggah foto bukti gagal HTTP `413` (batas 512 KB) lalu ditandai `REJECTED` permanen di `syncManager` | KRITIS | **SELESAI** | `BODY_SIZE_LIMIT=8M` ditambahkan di `Dockerfile:17`, `docker-compose.yml:11`, `.env.example:14`; `syncManager.ts:262-306` mengunggah `FormData` biner (commit `3cf4448`), dan `src/lib/client/syncManager.ts:318-331` mengecualikan HTTP `413` (serta `408`/`426`) dari penolakan permanen agar masuk ke mekanisme *retryable backoff* tanpa menghapus foto antrean. Diuji lulus di `tests/batch-a.spec.ts:142,268` dan `[K-03]` di `tests/audit-open-regressions.spec.ts`. | Sudah tuntas. |
-| **K-04** | Admin mengubah barang `BORROWED` / `PENDING_APPROVAL` ke `AVAILABLE` membuat barang terkunci permanen | KRITIS | **BELUM** | `src/lib/shared/enums.ts:35-36` mengizinkan `PENDING_APPROVAL -> AVAILABLE` dan `BORROWED -> AVAILABLE`; `changeAssetSpecialStatus` (`src/lib/server/services/assetService.ts:651,679-690,715`) mengubah `Asset.status` menjadi `'AVAILABLE'` tetapi hanya menutup `LoanItem` aktif untuk `BORROWED -> LOST` (`assetService.ts:715`). `LoanItem` lama tetap `returnedAt = null` sehingga barang tidak bisa dipinjam (`one_active_loan_per_asset` -> `ALREADY_BORROWED_CONFLICT`) maupun dikembalikan/disetujui/ditolak. Dropdown UI `src/routes/admin/assets/+page.svelte:756-764` juga masih menawarkan `AVAILABLE` untuk semua status. **Dibuktikan gagal oleh test regresi `[K-04]` di `tests/audit-open-regressions.spec.ts`.** | Tolak transisi menuju `AVAILABLE` dari `BORROWED` dan `PENDING_APPROVAL` khusus di `changeAssetSpecialStatus` (wajib lewat alur pengembalian atau tolak persetujuan), serta saring opsi dropdown status khusus di `src/routes/admin/assets/+page.svelte` berdasarkan status barang saat ini. |
+| **K-04** | Admin mengubah barang `BORROWED` / `PENDING_APPROVAL` ke `AVAILABLE` membuat barang terkunci permanen | KRITIS | **SELESAI** | Ditambahkan aturan `isValidAdminSpecialStatusTransition` & `getAllowedAdminSpecialStatusTargets` di `src/lib/shared/enums.ts:39-77`, ditegakkan di `changeAssetSpecialStatus` (`src/lib/server/services/assetService.ts:654-669`) sehingga `BORROWED -> AVAILABLE` dan `PENDING_APPROVAL -> AVAILABLE` ditolak (`INVALID_STATUS_TRANSITION`), serta opsi dropdown UI disaring di `src/routes/admin/assets/+page.svelte:758-773,925-939`. Diuji lulus oleh `[K-04]` di `tests/audit-open-regressions.spec.ts`. | Sudah tuntas. |
 
 ---
 

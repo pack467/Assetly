@@ -31,6 +31,7 @@ describe('Regresi Temuan Audit Kritis & Tinggi yang Masih Terbuka (Wajib GAGAL s
 	let borrowerB: PolicyUser;
 	let borrowerOutsider: PolicyUser;
 	let normalCategoryId = '';
+	let approvalCategoryId = '';
 	let approvalCategoryName = '';
 	let locationId = '';
 	let locationName = '';
@@ -152,6 +153,7 @@ describe('Regresi Temuan Audit Kritis & Tinggi yang Masih Terbuka (Wajib GAGAL s
 		]);
 
 		normalCategoryId = catNormal.id;
+		approvalCategoryId = catApproval.id;
 		approvalCategoryName = catApproval.name;
 		locationId = loc.id;
 		locationName = loc.name;
@@ -339,6 +341,29 @@ describe('Regresi Temuan Audit Kritis & Tinggi yang Masih Terbuka (Wajib GAGAL s
 		}
 
 		expect(transitionRejected).toBe(true);
+
+		// Kasus PENDING_APPROVAL -> AVAILABLE lewat changeAssetSpecialStatus juga wajib ditolak agar diselesaikan lewat Setujui/Tolak
+		const { asset: pendingAsset } = await createAsset(adminActor, {
+			name: 'Laptop Approval Uji K-04',
+			categoryId: approvalCategoryId,
+			homeLocationId: locationId
+		});
+		const pendingEv = await createDummyEvidence(borrowerA.id, 'CHECKOUT');
+		await createLoan(borrowerA, {
+			purpose: 'Uji K-04 Pending Approval',
+			expectedReturnAt: new Date(Date.now() + 86400_000).toISOString(),
+			items: [{ assetId: pendingAsset.id, checkoutEvidenceId: pendingEv.id }]
+		});
+
+		await expect(
+			changeAssetSpecialStatus(adminActor, pendingAsset.id, {
+				status: 'AVAILABLE',
+				note: 'Paksa tersedia tanpa tolak pinjaman'
+			})
+		).rejects.toMatchObject({
+			code: 'INVALID_STATUS_TRANSITION',
+			status: 422
+		});
 	});
 
 	it('[T-01] LOAN_RETURN offline dari cache daftar barang (saveCachedAssetsList -> findCachedAssetByCodeOrQr) TIDAK boleh menutup pinjaman baru peminjam lain saat petugas mengisi form 25 detik setelah memotret', async () => {

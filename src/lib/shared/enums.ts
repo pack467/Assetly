@@ -29,6 +29,7 @@ export const LoanStatusLabels = {
 } as const;
 
 export type AssetStatusKey = keyof typeof AssetStatusLabels;
+export type AdminSpecialAssetStatusKey = 'LOST' | 'RETIRED' | 'AVAILABLE';
 
 const ALLOWED_ASSET_TRANSITIONS: Record<AssetStatusKey, readonly AssetStatusKey[]> = {
 	AVAILABLE: ['PENDING_APPROVAL', 'BORROWED', 'IN_MAINTENANCE', 'LOST'],
@@ -40,6 +41,37 @@ const ALLOWED_ASSET_TRANSITIONS: Record<AssetStatusKey, readonly AssetStatusKey[
 	RETIRED: []
 };
 
+/**
+ * Transisi status khusus manual oleh Admin melalui endpoint POST /api/v1/assets/{id}/status (Bagian 5.3 & K-04).
+ * Transisi BORROWED -> AVAILABLE wajib melalui pengembalian berfoto (returnLoanItem),
+ * dan PENDING_APPROVAL -> AVAILABLE wajib melalui penolakan persetujuan (rejectLoan).
+ */
+const ALLOWED_ADMIN_SPECIAL_STATUS_TRANSITIONS: Record<
+	AssetStatusKey,
+	readonly AdminSpecialAssetStatusKey[]
+> = {
+	AVAILABLE: ['LOST'],
+	PENDING_APPROVAL: [],
+	BORROWED: ['LOST'],
+	DAMAGED: ['AVAILABLE', 'RETIRED', 'LOST'],
+	IN_MAINTENANCE: ['AVAILABLE', 'RETIRED'],
+	LOST: ['AVAILABLE'],
+	RETIRED: []
+};
+
 export function isValidAssetStatusTransition(from: AssetStatusKey, to: AssetStatusKey): boolean {
 	return ALLOWED_ASSET_TRANSITIONS[from]?.includes(to) ?? false;
+}
+
+export function getAllowedAdminSpecialStatusTargets(
+	from: AssetStatusKey
+): readonly AdminSpecialAssetStatusKey[] {
+	return ALLOWED_ADMIN_SPECIAL_STATUS_TRANSITIONS[from] ?? [];
+}
+
+export function isValidAdminSpecialStatusTransition(
+	from: AssetStatusKey,
+	to: AdminSpecialAssetStatusKey
+): boolean {
+	return getAllowedAdminSpecialStatusTargets(from).includes(to);
 }

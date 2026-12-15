@@ -1,6 +1,17 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { AssetStatusLabels, type AssetStatusKey } from '$lib/shared/enums';
+	import {
+		AssetStatusLabels,
+		getAllowedAdminSpecialStatusTargets,
+		type AdminSpecialAssetStatusKey,
+		type AssetStatusKey
+	} from '$lib/shared/enums';
+
+	const SPECIAL_STATUS_OPTION_LABELS: Record<AdminSpecialAssetStatusKey, string> = {
+		LOST: 'Hilang (LOST)',
+		RETIRED: 'Afkir / Tidak Layak Pakai (RETIRED)',
+		AVAILABLE: 'Tersedia Kembali (AVAILABLE)'
+	};
 
 	interface CategoryOption {
 		id: string;
@@ -758,9 +769,9 @@
 						bind:value={nextSpecialStatus}
 						class="mt-1 w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm"
 					>
-						<option value="LOST">Hilang (LOST)</option>
-						<option value="RETIRED">Afkir / Tidak Layak Pakai (RETIRED)</option>
-						<option value="AVAILABLE">Tersedia Kembali (AVAILABLE)</option>
+						{#each getAllowedAdminSpecialStatusTargets(statusTargetAsset.status) as optStatus (optStatus)}
+							<option value={optStatus}>{SPECIAL_STATUS_OPTION_LABELS[optStatus]}</option>
+						{/each}
 					</select>
 				</div>
 				<div>
@@ -915,12 +926,14 @@
 									>
 										Ubah
 									</button>
-									{#if item.status !== 'RETIRED'}
+									{#if getAllowedAdminSpecialStatusTargets(item.status).length > 0}
 										<button
 											type="button"
 											onclick={() => {
+												const allowedTargets = getAllowedAdminSpecialStatusTargets(item.status);
+												if (allowedTargets.length === 0) return;
 												statusTargetAsset = item;
-												nextSpecialStatus = item.status === 'LOST' ? 'AVAILABLE' : 'LOST';
+												nextSpecialStatus = allowedTargets[0];
 												statusNote = '';
 											}}
 											class="text-xs font-medium text-amber-800 underline"

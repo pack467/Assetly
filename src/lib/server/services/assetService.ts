@@ -5,7 +5,10 @@ import { prisma } from '$lib/server/db';
 import { DEFAULT_TX_OPTIONS, writeAuditLog, type DbTx } from '$lib/server/audit';
 import { lockGlobalGuard, lockLoan, trackAssetRowLockInTest } from '$lib/server/locks';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
-import { isValidAssetStatusTransition } from '$lib/shared/enums';
+import {
+	isValidAdminSpecialStatusTransition,
+	isValidAssetStatusTransition
+} from '$lib/shared/enums';
 import { AppError } from '$lib/shared/errors';
 import { sha256HexAsync } from '$lib/shared/sha256';
 import { supersedePendingHandoversForLoan } from './handoverService';
@@ -648,10 +651,19 @@ export async function changeAssetSpecialStatus(
 		throw new AppError('NOT_FOUND', 'Barang tidak ditemukan.');
 	}
 
-	if (!isValidAssetStatusTransition(existing.status, input.status)) {
+	if (
+		!isValidAssetStatusTransition(existing.status, input.status) ||
+		!isValidAdminSpecialStatusTransition(existing.status, input.status)
+	) {
+		const guidance =
+			existing.status === 'BORROWED' && input.status === 'AVAILABLE'
+				? ' Barang yang sedang dipinjam wajib diproses lewat alur pengembalian agar catatan peminjaman ditutup dengan benar.'
+				: existing.status === 'PENDING_APPROVAL'
+					? ' Barang yang menunggu persetujuan wajib disetujui atau ditolak melalui menu Peminjaman.'
+					: '';
 		throw new AppError(
 			'INVALID_STATUS_TRANSITION',
-			`Perubahan status dari ${existing.status} ke ${input.status} tidak diizinkan.`,
+			`Perubahan status khusus dari ${existing.status} ke ${input.status} tidak diizinkan.${guidance}`,
 			{ from: existing.status, to: input.status }
 		);
 	}
