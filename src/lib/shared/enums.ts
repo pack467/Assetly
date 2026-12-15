@@ -89,6 +89,17 @@ export const TicketTaskStatusLabels = {
 	SKIPPED: 'Dilewati'
 } as const;
 
+export const OutageSeverityLabels = {
+	INFO: 'Informasi',
+	DEGRADED: 'Penurunan Layanan',
+	MAJOR_OUTAGE: 'Gangguan Besar'
+} as const;
+
+export const OutageStatusLabels = {
+	ACTIVE: 'Sedang Terjadi',
+	RESOLVED: 'Telah Pulih'
+} as const;
+
 export type AssetStatusKey = keyof typeof AssetStatusLabels;
 export type AdminSpecialAssetStatusKey = 'LOST' | 'RETIRED' | 'AVAILABLE';
 

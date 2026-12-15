@@ -562,3 +562,83 @@ export function mapTicketFollowupResponseDto<T>(
 ): T {
 	return stripForbiddenKeysDeep(actor, stripPrivateHelpdeskDataDeep(actor, payload));
 }
+
+export interface PublicOutageBannerDto {
+	id: string;
+	title: string;
+	message: string;
+	serviceName: string;
+	vendorName: string | null;
+	severity: string;
+	status: string;
+	startedAt: Date | string;
+	estimatedUpAt: Date | string | null;
+}
+
+/**
+ * DTO ketat deny-by-default untuk Broadcast Banner publik & lintas peran (`/api/v1/outages/active` dan `/api/v1/quick-report/{token}`).
+ * Hanya meneruskan field pengumuman publik yang diizinkan dan memaksa stripPrivateHelpdeskDataDeep(null, ...)
+ * sehingga `rootCauseNote`, `createdById`, `resolvedById`, maupun email internal TIDAK PERNAH bocor ke siapa pun.
+ */
+export function mapPublicOutageBannerDto(outage: Record<string, unknown>): PublicOutageBannerDto {
+	const allowlisted: PublicOutageBannerDto = {
+		id: String(outage.id ?? ''),
+		title: String(outage.title ?? ''),
+		message: String(outage.message ?? ''),
+		serviceName: String(outage.serviceName ?? ''),
+		vendorName: typeof outage.vendorName === 'string' ? outage.vendorName : null,
+		severity: String(outage.severity ?? 'MAJOR_OUTAGE'),
+		status: String(outage.status ?? 'ACTIVE'),
+		startedAt: (outage.startedAt as Date | string) ?? new Date().toISOString(),
+		estimatedUpAt: (outage.estimatedUpAt as Date | string | null) ?? null
+	};
+	return stripForbiddenKeysDeep(null, stripPrivateHelpdeskDataDeep(null, allowlisted));
+}
+
+export function mapActiveOutageBannersResponseDto(payload: {
+	items: Array<Record<string, unknown>>;
+}): { items: PublicOutageBannerDto[] } {
+	const mapped = {
+		items: payload.items.map((item) => mapPublicOutageBannerDto(item))
+	};
+	return stripForbiddenKeysDeep(null, stripPrivateHelpdeskDataDeep(null, mapped));
+}
+
+export function mapOutageRecordDto<T extends Record<string, unknown> | null | undefined>(
+	actor: PolicyUser | null | undefined,
+	outage: T
+): T {
+	if (!outage || typeof outage !== 'object') {
+		return outage;
+	}
+	const clone: Record<string, unknown> = { ...outage };
+	if ('createdBy' in clone) {
+		clone.createdBy = mapParticipantSummaryDto(actor, clone.createdBy);
+	}
+	if ('resolvedBy' in clone) {
+		clone.resolvedBy = mapParticipantSummaryDto(actor, clone.resolvedBy);
+	}
+	return stripForbiddenKeysDeep(actor, stripPrivateHelpdeskDataDeep(actor, clone)) as T;
+}
+
+export function mapOutageListResponseDto<T extends { items: Array<Record<string, unknown>> }>(
+	actor: PolicyUser | null | undefined,
+	payload: T
+): T {
+	const mapped = {
+		...payload,
+		items: payload.items.map((item) => mapOutageRecordDto(actor, item))
+	};
+	return stripForbiddenKeysDeep(actor, stripPrivateHelpdeskDataDeep(actor, mapped));
+}
+
+export function mapOutageSingleResponseDto<T extends { outage: Record<string, unknown> }>(
+	actor: PolicyUser | null | undefined,
+	payload: T
+): T {
+	const mapped = {
+		...payload,
+		outage: mapOutageRecordDto(actor, payload.outage)
+	};
+	return stripForbiddenKeysDeep(actor, stripPrivateHelpdeskDataDeep(actor, mapped));
+}

@@ -176,3 +176,52 @@ export const createTicketFollowupSchema = z.object({
 	isPrivate: z.boolean().default(false),
 	evidenceId: z.string().uuid('ID foto lampiran tidak valid.').nullable().optional()
 });
+
+export const outageSeveritySchema = z.enum(['INFO', 'DEGRADED', 'MAJOR_OUTAGE']);
+export const outageStatusSchema = z.enum(['ACTIVE', 'RESOLVED']);
+
+export const listOutagesQuerySchema = z.object({
+	page: z.coerce.number().int().min(1).default(1),
+	pageSize: z.coerce.number().int().min(1).max(100).default(20),
+	status: outageStatusSchema.optional(),
+	severity: outageSeveritySchema.optional(),
+	search: z.string().trim().max(120).optional()
+});
+
+export const createOutageSchema = z.object({
+	title: z
+		.string()
+		.trim()
+		.min(3, 'Judul pengumuman gangguan minimal 3 karakter.')
+		.max(200, 'Judul pengumuman maksimal 200 karakter.'),
+	message: z
+		.string()
+		.trim()
+		.min(3, 'Pesan gangguan minimal 3 karakter.')
+		.max(3000, 'Pesan gangguan maksimal 3000 karakter.'),
+	serviceName: z
+		.string()
+		.trim()
+		.min(2, 'Nama layanan terdampak wajib diisi.')
+		.max(150, 'Nama layanan maksimal 150 karakter.'),
+	vendorName: z.string().trim().max(150).nullable().optional(),
+	severity: outageSeveritySchema.default('MAJOR_OUTAGE'),
+	showBanner: z.boolean().default(true),
+	startedAt: z.string().trim().min(8).optional(),
+	estimatedUpAt: z.string().trim().min(8).nullable().optional(),
+	rootCauseNote: z.string().trim().max(3000).nullable().optional()
+});
+
+export const updateOutageSchema = z.object({
+	title: z.string().trim().min(3).max(200).optional(),
+	message: z.string().trim().min(3).max(3000).optional(),
+	serviceName: z.string().trim().min(2).max(150).optional(),
+	vendorName: z.string().trim().max(150).nullable().optional(),
+	severity: outageSeveritySchema.optional(),
+	status: outageStatusSchema.optional(),
+	showBanner: z.boolean().optional(),
+	startedAt: z.string().trim().min(8).optional(),
+	estimatedUpAt: z.string().trim().min(8).nullable().optional(),
+	resolvedAt: z.string().trim().min(8).nullable().optional(),
+	rootCauseNote: z.string().trim().max(3000).nullable().optional()
+});

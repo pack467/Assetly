@@ -5,6 +5,12 @@ import { hashPassword } from '../src/lib/server/auth/password';
 import type { PolicyUser } from '../src/lib/server/policy';
 import { GET as locationsGetHandler } from '../src/routes/api/v1/locations/+server';
 import { POST as locationQuickQrPostHandler } from '../src/routes/api/v1/locations/[id]/quick-qr/+server';
+import {
+	GET as outagesGetHandler,
+	POST as outagesPostHandler
+} from '../src/routes/api/v1/outages/+server';
+import { PATCH as outagePatchHandler } from '../src/routes/api/v1/outages/[id]/+server';
+import { GET as activeOutagesGetHandler } from '../src/routes/api/v1/outages/active/+server';
 
 describe('Tahap 2A-2: QR Lapor Cepat Ruangan/Aset (/lapor/[token]) & Banner Gangguan Massal + Log Downtime', () => {
 	let adminActor: PolicyUser;
@@ -176,6 +182,178 @@ describe('Tahap 2A-2: QR Lapor Cepat Ruangan/Aset (/lapor/[token]) & Banner Gang
 			const adminListJson = await resAdminList.json();
 			const targetRow = adminListJson.items.find((x: { id: string }) => x.id === locationId);
 			expect(targetRow?.hasQuickQr).toBe(true);
+		});
+	});
+
+	describe('2. Banner Gangguan Massal & Log Downtime ISP/Server (OutageAnnouncement + Deny-by-Default rootCauseNote)', () => {
+		it('hanya mengizinkan ADMIN mengelola outage, menyembunyikan rootCauseNote dari /api/v1/outages/active untuk semua peran/publik, serta menghitung downtimeMinutes otomatis saat RESOLVED + AuditLog', async () => {
+			const ROOT_CAUSE_SENTINEL = `RAHASIA_SLA_VENDOR_BIZNET_FO_PUTUS_${randomUUID()}`;
+			const startedAt = new Date(Date.now() - 90 * 60_000); // mulai 90 menit lalu
+
+			const callCreateOutage = async (actor: PolicyUser | null, body: Record<string, unknown>) => {
+				const u = new URL('http://itam.internal/api/v1/outages');
+				return outagesPostHandler({
+					url: u,
+					request: new Request(u.toString(), {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify(body)
+					}),
+					locals: {
+						requestId: `req-out-c-${randomUUID()}`,
+						user: makeLocalsUser(actor),
+						sessionId: null
+					},
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+			};
+
+			const callPatchOutage = async (
+				actor: PolicyUser | null,
+				id: string,
+				body: Record<string, unknown>
+			) => {
+				const u = new URL(`http://itam.internal/api/v1/outages/${id}`);
+				return outagePatchHandler({
+					url: u,
+					request: new Request(u.toString(), {
+						method: 'PATCH',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify(body)
+					}),
+					params: { id },
+					locals: {
+						requestId: `req-out-p-${randomUUID()}`,
+						user: makeLocalsUser(actor),
+						sessionId: null
+					},
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+			};
+
+			const callActiveOutages = async (actor: PolicyUser | null) => {
+				const u = new URL('http://itam.internal/api/v1/outages/active');
+				return activeOutagesGetHandler({
+					url: u,
+					request: new Request(u.toString()),
+					locals: {
+						requestId: `req-out-a-${randomUUID()}`,
+						user: makeLocalsUser(actor),
+						sessionId: null
+					},
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+			};
+
+			// 1. Publik (401), BORROWER (403), dan OFFICER (403) ditolak membuat OutageAnnouncement
+			const samplePayload = {
+				title: 'Gangguan Koneksi Internet Gedung A',
+				message: 'Link fiber optik ISP utama terputus, sedang memakai jalur backup 50 Mbps.',
+				serviceName: 'Internet ISP Utama',
+				vendorName: 'ISP FiberNet Nusantara',
+				severity: 'MAJOR_OUTAGE',
+				showBanner: true,
+				startedAt: startedAt.toISOString(),
+				rootCauseNote: `Tiket NOC #99812: ${ROOT_CAUSE_SENTINEL}`
+			};
+			expect((await callCreateOutage(null, samplePayload)).status).toBe(401);
+			expect((await callCreateOutage(borrowerActor, samplePayload)).status).toBe(403);
+			expect((await callCreateOutage(officerActor, samplePayload)).status).toBe(403);
+
+			// 2. ADMIN membuat OutageAnnouncement aktif
+			const resCreate = await callCreateOutage(adminActor, samplePayload);
+			expect(resCreate.status).toBe(201);
+			const createdOutage = (await resCreate.json()).outage;
+			const outageId: string = createdOutage.id;
+			expect(createdOutage.status).toBe('ACTIVE');
+			expect(createdOutage.showBanner).toBe(true);
+
+			// 3. GET /api/v1/outages/active dapat diakses publik, BORROWER, OFFICER, ADMIN,
+			//    DAN TIDAK BOLEH membocorkan rootCauseNote kepada siapa pun!
+			for (const viewer of [null, borrowerActor, officerActor, adminActor]) {
+				const resActive = await callActiveOutages(viewer);
+				expect(resActive.status).toBe(200);
+				const rawText = await resActive.text();
+				expect(rawText).not.toContain(ROOT_CAUSE_SENTINEL);
+				expect(rawText).not.toContain('"rootCauseNote"');
+				const parsed = JSON.parse(rawText);
+				expect(parsed.items.some((o: { id: string }) => o.id === outageId)).toBe(true);
+			}
+
+			// 4. GET /api/v1/outages (riwayat downtime lengkap) menolak publik (401) & BORROWER (403), mengizinkan OFFICER & ADMIN
+			const listUrl = new URL('http://itam.internal/api/v1/outages');
+			expect(
+				(
+					await outagesGetHandler({
+						url: listUrl,
+						request: new Request(listUrl.toString()),
+						locals: { requestId: 'req-ol-1', user: null, sessionId: null },
+						getClientAddress: () => '127.0.0.1'
+					} as never)
+				).status
+			).toBe(401);
+			expect(
+				(
+					await outagesGetHandler({
+						url: listUrl,
+						request: new Request(listUrl.toString()),
+						locals: {
+							requestId: 'req-ol-2',
+							user: makeLocalsUser(borrowerActor),
+							sessionId: null
+						},
+						getClientAddress: () => '127.0.0.1'
+					} as never)
+				).status
+			).toBe(403);
+			expect(
+				(
+					await outagesGetHandler({
+						url: listUrl,
+						request: new Request(listUrl.toString()),
+						locals: {
+							requestId: 'req-ol-3',
+							user: makeLocalsUser(officerActor),
+							sessionId: null
+						},
+						getClientAddress: () => '127.0.0.1'
+					} as never)
+				).status
+			).toBe(200);
+
+			// 5. Non-Admin ditolak PATCH (403); saat Admin mematikan showBanner=false, banner hilang dari /outages/active
+			expect((await callPatchOutage(officerActor, outageId, { showBanner: false })).status).toBe(
+				403
+			);
+
+			const resHideBanner = await callPatchOutage(adminActor, outageId, { showBanner: false });
+			expect(resHideBanner.status).toBe(200);
+			const activeAfterHide = await (await callActiveOutages(null)).json();
+			expect(activeAfterHide.items.some((o: { id: string }) => o.id === outageId)).toBe(false);
+
+			// 6. Admin menyelesaikan gangguan (RESOLVED) pada startedAt + 125 menit -> downtimeMinutes = 125 akurat + AuditLog
+			const resolvedAt = new Date(startedAt.getTime() + 125 * 60_000);
+			const resResolve = await callPatchOutage(adminActor, outageId, {
+				status: 'RESOLVED',
+				resolvedAt: resolvedAt.toISOString(),
+				rootCauseNote: `Selesai splicing core FO km 4.2 (${ROOT_CAUSE_SENTINEL})`
+			});
+			expect(resResolve.status).toBe(200);
+			const resolvedOutage = (await resResolve.json()).outage;
+			expect(resolvedOutage.status).toBe('RESOLVED');
+			expect(resolvedOutage.downtimeMinutes).toBe(125);
+			expect(resolvedOutage.resolvedById).toBe(adminActor.id);
+
+			const outageAudits = await prisma.auditLog.findMany({
+				where: { entityType: 'OutageAnnouncement', entityId: outageId }
+			});
+			expect(outageAudits.map((a) => a.action)).toEqual(
+				expect.arrayContaining([
+					'OUTAGE_ANNOUNCEMENT_CREATED',
+					'OUTAGE_ANNOUNCEMENT_UPDATED',
+					'OUTAGE_ANNOUNCEMENT_RESOLVED'
+				])
+			);
 		});
 	});
 });

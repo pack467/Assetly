@@ -33,6 +33,7 @@ export type PolicyAction =
 	| 'helpdesk:work'
 	| 'helpdesk:confirm_close'
 	| 'outage:read_banner'
+	| 'outage:read'
 	| 'outage:manage'
 	| 'job:trigger'
 	| 'notification:manage'
@@ -199,6 +200,7 @@ export function can(
 			return false;
 
 		case 'helpdesk:work':
+		case 'outage:read':
 			return role === 'ADMIN' || role === 'OFFICER';
 
 		case 'helpdesk:confirm_close':
