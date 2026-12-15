@@ -1,19 +1,43 @@
 import { createHmac, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { prisma } from '../src/lib/server/db';
 import { hashPassword } from '../src/lib/server/auth/password';
 import type { PolicyUser } from '../src/lib/server/policy';
+import { createAsset } from '../src/lib/server/services/assetService';
+import { createLoan, returnLoanItem } from '../src/lib/server/services/loanService';
+import {
+	deletePrivateEvidenceFile,
+	generateEvidenceImageKey,
+	savePrivateEvidenceFile
+} from '../src/lib/server/storage';
 import { dispatchNotification } from '../src/lib/server/notify';
+import {
+	runEvidenceRetentionJob,
+	runOverdueEscalationJob,
+	runPeriodicMaintenanceJob
+} from '../src/lib/server/jobs';
 import {
 	GET as adminNotificationsGetHandler,
 	POST as adminNotificationsPostHandler
 } from '../src/routes/api/v1/admin/notifications/+server';
+import {
+	GET as adminJobsGetHandler,
+	POST as adminJobsPostHandler
+} from '../src/routes/api/v1/admin/jobs/+server';
 
 describe('M5-B: NotificationService, 3 Job Terjadwal, PDF Berita Acara, Peta Risiko, & Laporan Ekspor', () => {
 	let adminActor: PolicyUser;
 	let officerActor: PolicyUser;
 	let borrowerA: PolicyUser;
 	let borrowerB: PolicyUser;
+	let categoryId = '';
+	let locationId = '';
+	const createdEvidenceKeys: string[] = [];
+	const VALID_JPEG = Buffer.from([
+		0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9
+	]);
 
 	beforeAll(async () => {
 		await prisma.$connect();
@@ -63,9 +87,33 @@ describe('M5-B: NotificationService, 3 Job Terjadwal, PDF Berita Acara, Peta Ris
 		officerActor = { id: officer.id, role: 'OFFICER', isActive: true };
 		borrowerA = { id: borA.id, role: 'BORROWER', isActive: true };
 		borrowerB = { id: borB.id, role: 'BORROWER', isActive: true };
+
+		const [cat, loc] = await Promise.all([
+			prisma.category.create({
+				data: {
+					name: `Kategori M5B ${suffix}`,
+					requiresApproval: false,
+					maintenanceIntervalDays: 90
+				}
+			}),
+			prisma.location.create({
+				data: {
+					name: `Lokasi M5B ${suffix}`,
+					latitude: -6.2,
+					longitude: 106.8166,
+					radiusM: 120,
+					isActive: true
+				}
+			})
+		]);
+		categoryId = cat.id;
+		locationId = loc.id;
 	});
 
 	afterAll(async () => {
+		for (const key of createdEvidenceKeys) {
+			await deletePrivateEvidenceFile(key);
+		}
 		await prisma.$disconnect();
 	});
 
@@ -218,6 +266,233 @@ describe('M5-B: NotificationService, 3 Job Terjadwal, PDF Berita Acara, Peta Ris
 			expect(resTestPost.status).toBe(201);
 			const postJson = await resTestPost.json();
 			expect(postJson.delivery.status).toBe('SENT');
+		});
+	});
+
+	describe('2. Tiga Job Terjadwal M5 (OVERDUE_ESCALATION, PERIODIC_MAINTENANCE BR-22, EVIDENCE_RETENTION BR-18) & API /admin/jobs', () => {
+		it('mengirim tepat 1 notifikasi eskalasi per tahap (H-1, H+0, H+3, H+7) secara idempoten, membuka tiket PERIODIC tanpa mengganggu barang BORROWED (BR-22), dan menghapus berkas fisik JPEG lewat masa retensi tanpa menghapus baris Evidence (BR-18)', async () => {
+			async function mintRealEvidence(
+				userId: string,
+				purpose: 'CHECKOUT' | 'RETURN' | 'HANDOVER' | 'DAMAGE',
+				receivedAtServer = new Date()
+			) {
+				const imageKey = generateEvidenceImageKey(purpose);
+				await savePrivateEvidenceFile(imageKey, VALID_JPEG);
+				createdEvidenceKeys.push(imageKey);
+				return prisma.evidence.create({
+					data: {
+						purpose,
+						imageKey,
+						userId,
+						takenAtDevice: receivedAtServer,
+						receivedAtServer,
+						gpsAvailable: true,
+						latitude: -6.2,
+						longitude: 106.8166,
+						accuracyM: 10,
+						isMockLocation: false,
+						locationId,
+						riskLevel: 'NORMAL'
+					}
+				});
+			}
+
+			// A. Uji OVERDUE_ESCALATION bertahap (H-1 -> H+0 -> H+3 -> H+7) pada satu LoanItem secara idempoten
+			const { asset: escAsset } = await createAsset(adminActor, {
+				name: 'Laptop Uji Eskalasi M5B',
+				categoryId,
+				homeLocationId: locationId
+			});
+			const dueAt = new Date(Date.now() + 2 * 3600_000); // 2 jam lagi dari sekarang
+			const checkoutEv = await mintRealEvidence(borrowerA.id, 'CHECKOUT');
+			const { loan: escLoan } = await createLoan(borrowerA, {
+				purpose: 'Uji Eskalasi Keterlambatan',
+				expectedReturnAt: dueAt.toISOString(),
+				items: [{ assetId: escAsset.id, checkoutEvidenceId: checkoutEv.id }]
+			});
+			const escItemId = escLoan.items[0].id;
+
+			const notifyCalls: string[] = [];
+			const mockFetch: typeof fetch = async (input) => {
+				notifyCalls.push(String(input));
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			};
+			const notifyConfig = {
+				telegramBotToken: '999:ESC_TOKEN',
+				telegramDefaultChatId: '-100555666',
+				whatsappWebhookUrl: 'https://wa.internal/hook',
+				whatsappWebhookSecret: 'esc-secret',
+				supervisorContact: '628111222333'
+			};
+
+			// Tahap 1: H-1 (12 jam sebelum expectedReturnAt)
+			const tMinus12h = new Date(dueAt.getTime() - 12 * 3600_000);
+			const runHMinus1First = await runOverdueEscalationJob({
+				now: tMinus12h,
+				loanItemIdsFilter: [escItemId],
+				notifyOptions: { fetchFn: mockFetch, config: notifyConfig }
+			});
+			expect(runHMinus1First.summary.newDeliveries).toBeGreaterThanOrEqual(1);
+
+			// Panggilan ulang pada tahap H-1 yang sama TIDAK mengirim duplikat
+			const runHMinus1Repeat = await runOverdueEscalationJob({
+				now: tMinus12h,
+				loanItemIdsFilter: [escItemId],
+				notifyOptions: { fetchFn: mockFetch, config: notifyConfig }
+			});
+			expect(runHMinus1Repeat.summary.newDeliveries).toBe(0);
+			expect(runHMinus1Repeat.summary.deduplicated).toBeGreaterThanOrEqual(1);
+
+			// Tahap 2: H+0 (2 jam setelah expectedReturnAt)
+			const tPlus2h = new Date(dueAt.getTime() + 2 * 3600_000);
+			const runD0 = await runOverdueEscalationJob({
+				now: tPlus2h,
+				loanItemIdsFilter: [escItemId],
+				notifyOptions: { fetchFn: mockFetch, config: notifyConfig }
+			});
+			expect(runD0.summary.newDeliveries).toBeGreaterThanOrEqual(1);
+			const runD0Repeat = await runOverdueEscalationJob({
+				now: tPlus2h,
+				loanItemIdsFilter: [escItemId],
+				notifyOptions: { fetchFn: mockFetch, config: notifyConfig }
+			});
+			expect(runD0Repeat.summary.newDeliveries).toBe(0);
+
+			// Tahap 3: H+3 (3.5 hari setelah expectedReturnAt -> mengirim juga ke Admin/Telegram Grup IT)
+			const tPlus3d = new Date(dueAt.getTime() + 3.5 * 86400_000);
+			const callsBeforeD3 = notifyCalls.length;
+			const runD3 = await runOverdueEscalationJob({
+				now: tPlus3d,
+				loanItemIdsFilter: [escItemId],
+				notifyOptions: { fetchFn: mockFetch, config: notifyConfig }
+			});
+			expect(runD3.summary.newDeliveries).toBeGreaterThanOrEqual(1);
+			expect(notifyCalls.length).toBeGreaterThan(callsBeforeD3);
+
+			// Tahap 4: H+7 (7.5 hari setelah expectedReturnAt -> mengirim juga ke penanggung jawab/atasan via WA/Telegram)
+			const tPlus7d = new Date(dueAt.getTime() + 7.5 * 86400_000);
+			const callsBeforeD7 = notifyCalls.length;
+			const runD7 = await runOverdueEscalationJob({
+				now: tPlus7d,
+				loanItemIdsFilter: [escItemId],
+				notifyOptions: { fetchFn: mockFetch, config: notifyConfig }
+			});
+			expect(runD7.summary.newDeliveries).toBeGreaterThanOrEqual(1);
+			expect(notifyCalls.length).toBeGreaterThan(callsBeforeD7);
+			const runD7Repeat = await runOverdueEscalationJob({
+				now: tPlus7d,
+				loanItemIdsFilter: [escItemId],
+				notifyOptions: { fetchFn: mockFetch, config: notifyConfig }
+			});
+			expect(runD7Repeat.summary.newDeliveries).toBe(0);
+
+			// B. Uji PERIODIC_MAINTENANCE & BR-22: escAsset masih BORROWED tetapi nextMaintenanceAt sudah jatuh tempo!
+			await prisma.asset.update({
+				where: { id: escAsset.id },
+				data: { nextMaintenanceAt: new Date(Date.now() - 86400_000) }
+			});
+
+			const periodicRun1 = await runPeriodicMaintenanceJob({
+				actorId: adminActor.id
+			});
+			expect(periodicRun1.summary.ticketsOpened).toBeGreaterThanOrEqual(1);
+
+			// Pastikan status barang tetap BORROWED (tidak ditarik paksa - BR-22) dan tiket PERIODIC berstatus OPEN dibuat
+			const stillBorrowedAsset = await prisma.asset.findUniqueOrThrow({
+				where: { id: escAsset.id }
+			});
+			expect(stillBorrowedAsset.status).toBe('BORROWED');
+
+			const openedPeriodicTickets = await prisma.maintenanceTicket.findMany({
+				where: { assetId: escAsset.id, kind: 'PERIODIC', status: 'OPEN' }
+			});
+			expect(openedPeriodicTickets).toHaveLength(1);
+
+			// Dijalankan ulang -> idempoten, tidak membuat tiket PERIODIC duplikat selama tiket OPEN masih ada
+			const periodicRun2 = await runPeriodicMaintenanceJob({
+				actorId: adminActor.id
+			});
+			const openedPeriodicAfterRepeat = await prisma.maintenanceTicket.findMany({
+				where: { assetId: escAsset.id, kind: 'PERIODIC', status: 'OPEN' }
+			});
+			expect(openedPeriodicAfterRepeat).toHaveLength(1);
+			expect(periodicRun2.ok).toBe(true);
+
+			// Kembalikan barang pinjaman agar rapi
+			const returnEv = await mintRealEvidence(borrowerA.id, 'RETURN');
+			await returnLoanItem(borrowerA, escItemId, {
+				returnCondition: 'NORMAL',
+				evidenceId: returnEv.id
+			});
+
+			// C. Uji EVIDENCE_RETENTION (BR-18): berkas fisik JPEG lewat masa retensi dihapus, baris Evidence & AuditLog tetap utuh
+			const expiredDate = new Date(Date.now() - 400 * 86400_000); // 400 hari lalu (> 365 hari)
+			const expiredEv = await mintRealEvidence(borrowerA.id, 'CHECKOUT', expiredDate);
+			const physicalPath = resolve(process.cwd(), '.storage', 'evidence', expiredEv.imageKey);
+			expect(existsSync(physicalPath)).toBe(true);
+
+			const retentionRun = await runEvidenceRetentionJob({
+				retentionDays: 365,
+				actorId: adminActor.id
+			});
+			expect(retentionRun.summary.purgedCount).toBeGreaterThanOrEqual(1);
+			expect(existsSync(physicalPath)).toBe(false);
+
+			const preservedEvRow = await prisma.evidence.findUnique({
+				where: { id: expiredEv.id }
+			});
+			expect(preservedEvRow).not.toBeNull();
+			expect(preservedEvRow?.purgedAt).not.toBeNull();
+			expect(preservedEvRow?.purgeReason).toBe('RETENTION_EXPIRED');
+
+			const purgeAudit = await prisma.auditLog.findFirst({
+				where: {
+					entityType: 'Evidence',
+					entityId: expiredEv.id,
+					action: 'EVIDENCE_FILE_PURGED_BY_RETENTION'
+				}
+			});
+			expect(purgeAudit).not.toBeNull();
+
+			// D. Endpoint /api/v1/admin/jobs menolak non-ADMIN (403) dan mengizinkan ADMIN memicu & melihat riwayat job
+			const makeLocalsUser = (actor: PolicyUser) => ({
+				id: actor.id,
+				name: `User ${actor.role}`,
+				email: `${actor.id}@itam.local`,
+				role: actor.role,
+				isActive: true
+			});
+
+			const resForbiddenJob = await adminJobsGetHandler({
+				url: new URL('http://itam.internal/api/v1/admin/jobs'),
+				request: new Request('http://itam.internal/api/v1/admin/jobs'),
+				locals: { requestId: 'req-j-1', user: makeLocalsUser(officerActor), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resForbiddenJob.status).toBe(403);
+
+			const triggerReq = new Request('http://itam.internal/api/v1/admin/jobs', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ jobName: 'PERIODIC_MAINTENANCE' })
+			});
+			const resTrigger = await adminJobsPostHandler({
+				url: new URL(triggerReq.url),
+				request: triggerReq,
+				locals: { requestId: 'req-j-2', user: makeLocalsUser(adminActor), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resTrigger.status).toBe(200);
+
+			const resListJobs = await adminJobsGetHandler({
+				url: new URL('http://itam.internal/api/v1/admin/jobs?pageSize=10'),
+				request: new Request('http://itam.internal/api/v1/admin/jobs?pageSize=10'),
+				locals: { requestId: 'req-j-3', user: makeLocalsUser(adminActor), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resListJobs.status).toBe(200);
+			const jobsJson = await resListJobs.json();
+			expect(jobsJson.items.length).toBeGreaterThanOrEqual(3);
 		});
 	});
 });

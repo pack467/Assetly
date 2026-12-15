@@ -7,11 +7,18 @@ export const GET: RequestHandler = async (event) => {
 	try {
 		const evidence = await prisma.evidence.findUnique({
 			where: { id: event.params.id },
-			select: { id: true, imageKey: true }
+			select: { id: true, imageKey: true, purgedAt: true }
 		});
 
 		if (!evidence) {
 			throw new AppError('NOT_FOUND', 'Bukti foto tidak ditemukan.');
+		}
+
+		if (evidence.purgedAt) {
+			throw new AppError(
+				'NOT_FOUND',
+				'Berkas fisik foto bukti telah dihapus sesuai kebijakan masa retensi (BR-18); metadata riwayat tetap tersimpan.'
+			);
 		}
 
 		const expiresParam = event.url.searchParams.get('expires');

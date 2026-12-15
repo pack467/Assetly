@@ -4,6 +4,7 @@ import { refreshSessionFromCookie, resolveAuthenticatedSession } from '$lib/serv
 import { ACCESSTOKEN_COOKIE, REFRESHTOKEN_COOKIE, setAuthCookies } from '$lib/server/auth/tokens';
 import { getCorsHeadersForOrigin } from '$lib/server/cors';
 import { getSafeClientIp } from '$lib/server/http/clientIp';
+import { ensureBackgroundSchedulerStarted } from '$lib/server/jobs';
 import { logger } from '$lib/server/logger';
 import { AppError, toErrorResponse } from '$lib/shared/errors';
 
@@ -27,6 +28,7 @@ function applyHeaders(response: Response, headersToApply: Record<string, string>
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 export const handle: Handle = async ({ event, resolve }) => {
+	ensureBackgroundSchedulerStarted();
 	event.locals.requestId = randomUUID();
 	event.locals.user = null;
 	event.locals.sessionId = null;
