@@ -9,12 +9,23 @@
 		radiusM: number;
 		isActive: boolean;
 		assetCount: number;
+		hasQuickQr?: boolean;
+	}
+
+	interface QuickQrStickerState {
+		location: { id: string; name: string; isActive: boolean };
+		quickReportToken: string;
+		quickReportUrl: string;
+		qrSvg: string;
+		rotated: boolean;
 	}
 
 	let locations = $state<LocationItem[]>([]);
 	let loading = $state(true);
 	let errorMsg = $state('');
 	let successMsg = $state('');
+	let qrSticker = $state<QuickQrStickerState | null>(null);
+	let issuingLocId = $state<string | null>(null);
 
 	let editingId = $state<string | null>(null);
 	let name = $state('');
@@ -94,32 +105,147 @@
 		}
 	}
 
+	async function handleQuickQr(loc: LocationItem, rotate: boolean) {
+		if (rotate && loc.hasQuickQr) {
+			const ok = window.confirm(
+				`Rotasi token QR untuk "${loc.name}"? Stiker QR lama yang sudah tertempel di ruangan akan langsung tidak berlaku.`
+			);
+			if (!ok) return;
+		}
+
+		errorMsg = '';
+		successMsg = '';
+		issuingLocId = loc.id;
+		try {
+			const res = await fetch(`/api/v1/locations/${loc.id}/quick-qr`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ rotate })
+			});
+			const data = await res.json();
+			if (!res.ok) {
+				errorMsg = data?.error?.message || 'Gagal menerbitkan QR Lapor Cepat ruangan.';
+				return;
+			}
+			qrSticker = data;
+			successMsg = data.rotated
+				? `Token QR Lapor Cepat untuk "${loc.name}" berhasil dirotasi (token lama dibatalkan).`
+				: `QR Lapor Cepat untuk "${loc.name}" siap diunduh atau dicetak.`;
+			await loadLocations();
+		} catch {
+			errorMsg = 'Terjadi kesalahan jaringan saat memproses QR ruangan.';
+		} finally {
+			issuingLocId = null;
+		}
+	}
+
+	function downloadQuickQrSvg() {
+		if (!qrSticker) return;
+		const slug = qrSticker.location.name
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, '-')
+			.replace(/^-|-$/g, '');
+		const blob = new Blob([qrSticker.qrSvg], { type: 'image/svg+xml;charset=utf-8' });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = `qr-lapor-cepat-${slug || 'lokasi'}.svg`;
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+		URL.revokeObjectURL(url);
+	}
+
 	onMount(() => {
 		loadLocations();
 	});
 </script>
 
 <div class="space-y-6">
-	<div>
+	<div class="print:hidden">
 		<h1 class="text-2xl font-bold text-slate-900">Master Lokasi Resmi</h1>
 		<p class="mt-1 text-sm text-slate-600">
-			Titik lokasi resmi (kantor, ruang seminar, gudang) untuk pilihan lokasi manual dan perhitungan
-			jarak GPS.
+			Titik lokasi resmi (kantor, ruang seminar, gudang) untuk pilihan lokasi manual, perhitungan
+			jarak GPS, dan stiker QR Lapor Cepat Ruangan.
 		</p>
 	</div>
 
 	{#if errorMsg}
-		<div class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+		<div class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 print:hidden">
 			{errorMsg}
 		</div>
 	{/if}
 	{#if successMsg}
-		<div class="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">
+		<div
+			class="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700 print:hidden"
+		>
 			{successMsg}
 		</div>
 	{/if}
 
-	<div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
+	{#if qrSticker}
+		<div class="rounded-xl border border-slate-300 bg-white p-5 shadow-xs space-y-4">
+			<div class="flex flex-wrap items-center justify-between gap-3 print:hidden">
+				<div>
+					<h2 class="text-base font-bold text-slate-900">
+						Stiker QR Lapor Cepat Ruangan — {qrSticker.location.name}
+					</h2>
+					<p class="text-xs text-slate-500">
+						Tempel di ruang rapat / area perangkat agar karyawan dapat melapor kendala IT dari
+						kamera HP tanpa login.
+					</p>
+				</div>
+				<div class="flex flex-wrap gap-2">
+					<button
+						type="button"
+						onclick={downloadQuickQrSvg}
+						class="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+					>
+						Unduh SVG
+					</button>
+					<button
+						type="button"
+						onclick={() => window.print()}
+						class="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+					>
+						Cetak Stiker QR
+					</button>
+					<button
+						type="button"
+						onclick={() => (qrSticker = null)}
+						class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+					>
+						Tutup
+					</button>
+				</div>
+			</div>
+
+			<div
+				class="inline-flex items-center gap-4 rounded-xl border-2 border-dashed border-slate-400 bg-white p-4"
+			>
+				<img
+					src={`data:image/svg+xml;utf8,${encodeURIComponent(qrSticker.qrSvg)}`}
+					alt={`QR Lapor Cepat ${qrSticker.location.name}`}
+					class="h-36 w-36 shrink-0"
+				/>
+				<div class="max-w-xs space-y-1">
+					<div class="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+						Lapor Cepat Helpdesk IT
+					</div>
+					<div class="text-lg font-extrabold text-slate-900">{qrSticker.location.name}</div>
+					<p class="text-xs text-slate-600">
+						Pindai QR ini dengan kamera HP untuk melaporkan gangguan perangkat / jaringan di ruangan
+						ini.
+					</p>
+					<div class="pt-1 font-mono text-[10px] break-all text-slate-400">
+						{qrSticker.quickReportUrl}
+					</div>
+				</div>
+			</div>
+		</div>
+	{/if}
+
+	<div class="grid grid-cols-1 gap-6 lg:grid-cols-3 print:hidden">
 		<form
 			onsubmit={handleSubmit}
 			class="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
@@ -257,13 +383,33 @@
 									</td>
 									<td class="px-4 py-3 text-slate-600">{loc.assetCount}</td>
 									<td class="px-4 py-3 text-right">
-										<button
-											type="button"
-											onclick={() => startEdit(loc)}
-											class="text-xs font-medium text-slate-900 underline hover:text-slate-700"
-										>
-											Ubah
-										</button>
+										<div class="flex flex-wrap items-center justify-end gap-2">
+											{#if loc.hasQuickQr}
+												<button
+													type="button"
+													disabled={issuingLocId === loc.id}
+													onclick={() => handleQuickQr(loc, false)}
+													class="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+												>
+													Lihat / Cetak QR
+												</button>
+											{/if}
+											<button
+												type="button"
+												disabled={issuingLocId === loc.id}
+												onclick={() => handleQuickQr(loc, true)}
+												class="rounded-md bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+											>
+												Terbitkan / Rotasi QR Lapor Cepat
+											</button>
+											<button
+												type="button"
+												onclick={() => startEdit(loc)}
+												class="text-xs font-medium text-slate-900 underline hover:text-slate-700"
+											>
+												Ubah
+											</button>
+										</div>
 									</td>
 								</tr>
 							{/each}

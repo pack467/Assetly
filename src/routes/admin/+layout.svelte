@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
+	import OutageBannerBar, { type ActiveOutageItem } from '$lib/components/OutageBannerBar.svelte';
 	import { RoleLabels } from '$lib/shared/enums';
 
 	let { children } = $props();
@@ -20,6 +21,19 @@
 	let totpCode = $state('');
 	let loginError = $state('');
 	let submitting = $state(false);
+	let activeOutages = $state<ActiveOutageItem[]>([]);
+
+	async function loadActiveOutages() {
+		try {
+			const res = await fetch('/api/v1/outages/active');
+			if (res.ok) {
+				const data = await res.json();
+				activeOutages = data.items ?? [];
+			}
+		} catch {
+			// Abaikan bila jaringan terputus sementara
+		}
+	}
 
 	async function checkSession() {
 		loadingAuth = true;
@@ -79,11 +93,20 @@
 
 	onMount(() => {
 		checkSession();
+		loadActiveOutages();
+		const onOutageChanged = () => {
+			loadActiveOutages();
+		};
+		window.addEventListener('itam:outage-changed', onOutageChanged);
+		return () => {
+			window.removeEventListener('itam:outage-changed', onOutageChanged);
+		};
 	});
 
 	const navItems = [
 		{ href: '/admin', label: 'Dashboard' },
 		{ href: '/admin/helpdesk', label: 'Helpdesk' },
+		{ href: '/admin/outages', label: 'Gangguan' },
 		{ href: '/admin/loans', label: 'Peminjaman' },
 		{ href: '/admin/maintenance', label: 'Perbaikan' },
 		{ href: '/admin/shifts', label: 'Laporan Shift' },
@@ -223,7 +246,8 @@
 			</div>
 		</header>
 
-		<main class="mx-auto max-w-7xl px-6 py-6">
+		<main class="mx-auto max-w-7xl space-y-4 px-6 py-6">
+			<OutageBannerBar outages={activeOutages} />
 			{@render children()}
 		</main>
 	</div>

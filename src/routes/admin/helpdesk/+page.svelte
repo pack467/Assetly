@@ -66,6 +66,9 @@
 			responseSlaMinutes: number;
 			resolveSlaMinutes: number;
 		};
+		guestReporterName: string | null;
+		guestReporterNik: string | null;
+		guestReporterContact: string | null;
 		requester: { id: string; name: string; email?: string } | null;
 		assignedTo: { id: string; name: string } | null;
 		asset: { id: string; code: string; name: string } | null;
@@ -901,8 +904,13 @@
 
 								<td class="px-4 py-3 align-top text-xs">
 									<div class="font-semibold text-slate-900">
-										{t.requester?.name || 'Pelapor QR'}
+										{t.requester?.name || t.guestReporterName || 'Pelapor QR'}
 									</div>
+									{#if !t.requester && (t.guestReporterNik || t.guestReporterContact)}
+										<div class="text-slate-600">
+											{[t.guestReporterNik, t.guestReporterContact].filter(Boolean).join(' · ')}
+										</div>
+									{/if}
 									<div class="text-slate-500">{SupportTicketSourceLabels[t.source]}</div>
 									<div class="text-slate-400">
 										{new Date(t.createdAt).toLocaleString('id-ID')}

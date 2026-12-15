@@ -11,6 +11,7 @@
 	} from '$lib/client/offlineQueue';
 	import { attemptMobileLogout, syncPendingOperations } from '$lib/client/syncManager';
 	import { getTokenStorage } from '$lib/client/tokenStorage';
+	import OutageBannerBar, { type ActiveOutageItem } from '$lib/components/OutageBannerBar.svelte';
 	import { RoleLabels } from '$lib/shared/enums';
 	import { formatFriendlyErrorMessage } from '$lib/shared/mobile/watermark';
 
@@ -48,6 +49,33 @@
 	let unsubscribeQueue: (() => void) | null = null;
 	let keepAliveInterval: ReturnType<typeof setInterval> | null = null;
 	let backgroundSyncInterval: ReturnType<typeof setInterval> | null = null;
+	let activeOutages = $state<ActiveOutageItem[]>([]);
+
+	async function refreshActiveOutages() {
+		try {
+			const res = await mobileApi.get('/api/v1/outages/active');
+			if (res.ok) {
+				const data = await res.json();
+				activeOutages = data.items ?? [];
+				try {
+					sessionStorage.setItem('itam_active_outages_cache', JSON.stringify(activeOutages));
+				} catch {
+					// Abaikan bila storage penuh
+				}
+				return;
+			}
+		} catch {
+			// Muat banner gangguan terakhir dari cache sesi saat offline
+			try {
+				const cached = sessionStorage.getItem('itam_active_outages_cache');
+				if (cached) {
+					activeOutages = JSON.parse(cached) as ActiveOutageItem[];
+				}
+			} catch {
+				// Abaikan bila JSON rusak
+			}
+		}
+	}
 
 	async function refreshQueueSummary() {
 		queueSummary = await computeOfflineQueueSummary(undefined, currentUser?.id);
@@ -179,6 +207,7 @@
 		}, 10_000);
 
 		checkSession();
+		refreshActiveOutages();
 
 		return () => {
 			window.removeEventListener('online', onOnline);
@@ -402,7 +431,8 @@
 		</header>
 
 		<!-- KONTEN UTAMA -->
-		<main class="flex-1 p-4">
+		<main class="flex-1 space-y-3 p-4">
+			<OutageBannerBar outages={activeOutages} compact={true} />
 			{@render children()}
 		</main>
 

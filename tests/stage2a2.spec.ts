@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { prisma } from '../src/lib/server/db';
 import { hashPassword } from '../src/lib/server/auth/password';
@@ -664,6 +666,38 @@ describe('Tahap 2A-2: QR Lapor Cepat Ruangan/Aset (/lapor/[token]) & Banner Gang
 				lastGetStatus = r.status;
 			}
 			expect(lastGetStatus).toBe(429);
+		});
+	});
+
+	describe('4. Integrasi Layar Publik /lapor/[token], /admin/outages, Tombol QR di /admin/locations, & Banner Gangguan Global', () => {
+		it('menyediakan layar /lapor/[token] & /admin/outages, tombol Terbitkan/Rotasi QR di /admin/locations, serta memasang banner gangguan aktif di /admin/+layout.svelte dan SPA murni /m/+layout.svelte', () => {
+			const rootDir = process.cwd();
+
+			const laporPagePath = path.join(rootDir, 'src/routes/lapor/[token]/+page.svelte');
+			const adminOutagesPath = path.join(rootDir, 'src/routes/admin/outages/+page.svelte');
+			const adminLocationsPath = path.join(rootDir, 'src/routes/admin/locations/+page.svelte');
+			const adminLayoutPath = path.join(rootDir, 'src/routes/admin/+layout.svelte');
+			const mobileLayoutPath = path.join(rootDir, 'src/routes/m/+layout.svelte');
+
+			expect(fs.existsSync(laporPagePath)).toBe(true);
+			expect(fs.existsSync(adminOutagesPath)).toBe(true);
+
+			const laporContent = fs.readFileSync(laporPagePath, 'utf8');
+			expect(laporContent).toContain('/api/v1/quick-report/');
+			expect(laporContent.replace(/\s+/g, ' ').toLowerCase()).toContain('tidak perlu lapor ulang');
+
+			const locationsContent = fs.readFileSync(adminLocationsPath, 'utf8');
+			expect(locationsContent).toContain('/quick-qr');
+			expect(locationsContent).toContain('Terbitkan / Rotasi QR Lapor Cepat');
+
+			const adminLayoutContent = fs.readFileSync(adminLayoutPath, 'utf8');
+			expect(adminLayoutContent).toContain('/admin/outages');
+			expect(adminLayoutContent).toContain('/api/v1/outages/active');
+
+			const mobileLayoutContent = fs.readFileSync(mobileLayoutPath, 'utf8');
+			expect(mobileLayoutContent).toContain('/api/v1/outages/active');
+			expect(mobileLayoutContent).toContain('mobileApi');
+			expect(/(?<![.\w])fetch\s*\(/.test(mobileLayoutContent)).toBe(false);
 		});
 	});
 });

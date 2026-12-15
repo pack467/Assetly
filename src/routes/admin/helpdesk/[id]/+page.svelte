@@ -75,6 +75,9 @@
 			responseSlaMinutes: number;
 			resolveSlaMinutes: number;
 		};
+		guestReporterName: string | null;
+		guestReporterNik: string | null;
+		guestReporterContact: string | null;
 		requester: { id: string; name: string; email?: string } | null;
 		createdBy: { id: string; name: string } | null;
 		assignedTo: { id: string; name: string } | null;
@@ -452,8 +455,13 @@
 				<div>
 					<span class="text-slate-500">Pelapor:</span>
 					<div class="font-semibold text-slate-900">
-						{ticket.requester?.name || 'Pelapor QR'}
+						{ticket.requester?.name || ticket.guestReporterName || 'Pelapor QR'}
 					</div>
+					{#if !ticket.requester && (ticket.guestReporterNik || ticket.guestReporterContact)}
+						<div class="text-slate-600">
+							{[ticket.guestReporterNik, ticket.guestReporterContact].filter(Boolean).join(' · ')}
+						</div>
+					{/if}
 					<div class="text-slate-500">Sumber: {SupportTicketSourceLabels[ticket.source]}</div>
 				</div>
 				<div>
