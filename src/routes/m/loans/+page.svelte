@@ -35,6 +35,31 @@
 	let loading = $state(true);
 	let isFromOfflineCache = $state(false);
 	let activeTab = $state<'active' | 'history'>('active');
+	let cancellingLoanId = $state<string | null>(null);
+	let actionError = $state('');
+	let actionSuccess = $state('');
+
+	async function handleCancelLoan(loanId: string) {
+		actionError = '';
+		actionSuccess = '';
+		cancellingLoanId = loanId;
+		try {
+			const res = await mobileApi.post(`/api/v1/loans/${encodeURIComponent(loanId)}/cancel`, {});
+			const data = await res.json();
+			if (!res.ok) {
+				actionError = data?.error?.message || 'Gagal membatalkan permintaan peminjaman.';
+				return;
+			}
+			actionSuccess =
+				'Permintaan peminjaman berhasil dibatalkan dan barang dikembalikan ke status Tersedia.';
+			await loadMyLoans();
+		} catch {
+			actionError =
+				'Tidak dapat membatalkan peminjaman saat sedang offline. Coba kembali saat terhubung.';
+		} finally {
+			cancellingLoanId = null;
+		}
+	}
 
 	async function loadMyLoans() {
 		loading = true;
@@ -96,6 +121,20 @@
 				tidak terkini).
 			</div>
 		{/if}
+		{#if actionError}
+			<div
+				class="mt-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-700"
+			>
+				{actionError}
+			</div>
+		{/if}
+		{#if actionSuccess}
+			<div
+				class="mt-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-bold text-emerald-800"
+			>
+				{actionSuccess}
+			</div>
+		{/if}
 	</div>
 
 	<div class="grid grid-cols-2 gap-2 rounded-xl bg-slate-200 p-1">
@@ -137,15 +176,27 @@
 		<div class="space-y-3">
 			{#each filteredLoans as loan (loan.id)}
 				<div class="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
-					<div class="flex items-center justify-between">
+					<div class="flex items-center justify-between gap-2">
 						<span class="rounded-full bg-slate-100 px-3 py-0.5 text-xs font-bold text-slate-800">
 							{LoanStatusLabels[loan.status]}
 						</span>
-						{#if loan.isOverdue}
-							<span class="rounded-full bg-red-100 px-3 py-0.5 text-xs font-bold text-red-800">
-								TERLAMBAT
-							</span>
-						{/if}
+						<div class="flex items-center gap-2">
+							{#if loan.status === 'PENDING_APPROVAL'}
+								<button
+									type="button"
+									disabled={cancellingLoanId === loan.id}
+									onclick={() => handleCancelLoan(loan.id)}
+									class="rounded-xl border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-800 disabled:opacity-50"
+								>
+									{cancellingLoanId === loan.id ? 'Membatalkan...' : 'Batalkan Permintaan'}
+								</button>
+							{/if}
+							{#if loan.isOverdue}
+								<span class="rounded-full bg-red-100 px-3 py-0.5 text-xs font-bold text-red-800">
+									TERLAMBAT
+								</span>
+							{/if}
+						</div>
 					</div>
 
 					<div class="text-xs text-slate-600 space-y-0.5">

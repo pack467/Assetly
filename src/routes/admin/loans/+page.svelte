@@ -123,6 +123,24 @@
 		await loadLoans();
 	}
 
+	async function handleCancel(loanId: string) {
+		const reason = window.prompt('Alasan pembatalan peminjaman (opsional):') ?? '';
+		errorMsg = '';
+		successMsg = '';
+		const res = await fetch(`/api/v1/loans/${loanId}/cancel`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ reason: reason.trim() || null })
+		});
+		const data = await res.json();
+		if (!res.ok) {
+			errorMsg = data?.error?.message || 'Gagal membatalkan peminjaman.';
+			return;
+		}
+		successMsg = 'Peminjaman berhasil dibatalkan dan status barang dikembalikan ke Tersedia.';
+		await loadLoans();
+	}
+
 	onMount(() => {
 		loadLoans();
 	});
@@ -234,7 +252,7 @@
 						</div>
 
 						{#if loan.status === 'PENDING_APPROVAL'}
-							<div class="flex gap-2">
+							<div class="flex flex-wrap gap-2">
 								<button
 									type="button"
 									onclick={() => handleApprove(loan.id)}
@@ -248,6 +266,13 @@
 									class="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
 								>
 									Tolak
+								</button>
+								<button
+									type="button"
+									onclick={() => handleCancel(loan.id)}
+									class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+								>
+									Batalkan
 								</button>
 							</div>
 						{/if}

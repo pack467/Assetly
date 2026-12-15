@@ -1014,6 +1014,147 @@ export async function rejectLoan(
 	return { loan: updated };
 }
 
+export async function cancelLoan(
+	actor: PolicyUser | null | undefined,
+	loanId: string,
+	reason?: string | null,
+	ip?: string
+) {
+	if (!actor || actor.isActive === false) {
+		throw new AppError('UNAUTHENTICATED', 'Sesi login tidak valid.');
+	}
+
+	const existing = await prisma.loan.findUnique({
+		where: { id: loanId },
+		include: { items: { include: { asset: true } } }
+	});
+	if (!existing) {
+		throw new AppError('NOT_FOUND', 'Peminjaman tidak ditemukan.');
+	}
+
+	assertCan(actor, 'loan:cancel', { borrowerId: existing.borrowerId });
+
+	if (existing.status !== 'PENDING_APPROVAL') {
+		throw new AppError(
+			'INVALID_STATUS_TRANSITION',
+			`Hanya peminjaman berstatus PENDING_APPROVAL yang dapat dibatalkan (saat ini: ${existing.status}).`
+		);
+	}
+
+	const trimmedReason = reason?.trim() || null;
+	const now = new Date();
+
+	const updated = await prisma.$transaction(async (tx) => {
+		await lockLoan(tx, loanId);
+
+		const freshLoan = await tx.loan.findUnique({
+			where: { id: loanId },
+			include: { items: { include: { asset: true } } }
+		});
+		if (!freshLoan) {
+			throw new AppError('NOT_FOUND', 'Peminjaman tidak ditemukan.');
+		}
+
+		assertCan(actor, 'loan:cancel', { borrowerId: freshLoan.borrowerId });
+
+		if (freshLoan.status !== 'PENDING_APPROVAL') {
+			throw new AppError(
+				'INVALID_STATUS_TRANSITION',
+				`Hanya peminjaman berstatus PENDING_APPROVAL yang dapat dibatalkan (saat ini: ${freshLoan.status}).`
+			);
+		}
+
+		const claimedLoan = await tx.loan.updateMany({
+			where: {
+				id: loanId,
+				status: 'PENDING_APPROVAL'
+			},
+			data: {
+				status: 'CANCELLED',
+				completedAt: now
+			}
+		});
+
+		if (claimedLoan.count === 0) {
+			throw new AppError(
+				'INVALID_STATUS_TRANSITION',
+				'Peminjaman ini sudah diproses (disetujui, ditolak, atau dibatalkan) oleh pengguna lain.'
+			);
+		}
+
+		const sortedCancelItems = [...freshLoan.items].sort((a, b) =>
+			a.assetId < b.assetId ? -1 : a.assetId > b.assetId ? 1 : 0
+		);
+		for (const item of sortedCancelItems) {
+			if (!isValidAssetStatusTransition(item.asset.status, 'AVAILABLE')) {
+				throw new AppError(
+					'INVALID_STATUS_TRANSITION',
+					`Barang ${item.asset.code} tidak dalam status PENDING_APPROVAL.`
+				);
+			}
+			trackAssetRowLockInTest(tx, item.assetId);
+			const claimedAsset = await tx.asset.updateMany({
+				where: {
+					id: item.assetId,
+					status: 'PENDING_APPROVAL'
+				},
+				data: { status: 'AVAILABLE', version: { increment: 1 } }
+			});
+			if (claimedAsset.count === 0) {
+				throw new AppError(
+					'INVALID_STATUS_TRANSITION',
+					`Barang ${item.asset.code} tidak dalam status PENDING_APPROVAL.`
+				);
+			}
+			await writeAuditLog(tx, {
+				actorId: actor.id,
+				action: 'ASSET_STATUS_CHANGED',
+				entityType: 'Asset',
+				entityId: item.assetId,
+				before: { status: 'PENDING_APPROVAL' },
+				after: { status: 'AVAILABLE', loanId, reason: 'LOAN_CANCELLED' },
+				ip: ip ?? null
+			});
+		}
+
+		// Bebaskan unique partial index one_active_loan_per_asset (returnedAt IS NULL) agar barang dapat segera dipinjam lagi
+		await tx.loanItem.updateMany({
+			where: { loanId },
+			data: { returnedAt: now }
+		});
+
+		await supersedePendingHandoversForLoan(tx, {
+			loanId,
+			actorId: actor.id,
+			reason: 'LOAN_CANCELLED',
+			ip: ip ?? null
+		});
+
+		const loan = await tx.loan.findUniqueOrThrow({
+			where: { id: loanId },
+			include: LOAN_DETAIL_INCLUDE
+		});
+
+		await writeAuditLog(tx, {
+			actorId: actor.id,
+			action: 'LOAN_CANCELLED',
+			entityType: 'Loan',
+			entityId: loanId,
+			before: { status: 'PENDING_APPROVAL' },
+			after: {
+				status: 'CANCELLED',
+				completedAt: now.toISOString(),
+				...(trimmedReason ? { reason: trimmedReason } : {})
+			},
+			ip: ip ?? null
+		});
+
+		return loan;
+	}, DEFAULT_TX_OPTIONS);
+
+	return { loan: updated };
+}
+
 export async function listLoans(
 	actor: PolicyUser | null | undefined,
 	params: {

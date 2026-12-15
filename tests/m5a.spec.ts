@@ -11,6 +11,7 @@ import { createLoan, returnLoanItem } from '../src/lib/server/services/loanServi
 import { deletePrivateEvidenceFile } from '../src/lib/server/storage';
 import { POST as evidencePostHandler } from '../src/routes/api/v1/evidence/+server';
 import { POST as syncPostHandler } from '../src/routes/api/v1/sync/+server';
+import { POST as cancelLoanPostHandler } from '../src/routes/api/v1/loans/[id]/cancel/+server';
 import { createMobileApiClient } from '../src/lib/client/api';
 import { createMemoryTokenStorage } from '../src/lib/client/tokenStorage';
 import { createMemoryOfflineQueueStorage } from '../src/lib/client/offlineQueue';
@@ -463,6 +464,126 @@ describe('M5-A: Keranjang Multi-Barang Offline, Foto Kerusakan (S-03), Pembatala
 			expect(existsSync(cartServerPagePath)).toBe(false);
 			const cartPageSrc = readFileSync(cartPagePath, 'utf8');
 			expect(cartPageSrc).not.toMatch(/(?<![.\w])fetch\s*\(/);
+		});
+	});
+
+	describe('4. Pembatalan Peminjaman Sebelum Disetujui (POST /api/v1/loans/{id}/cancel)', () => {
+		it('mengizinkan pemilik atau ADMIN membatalkan PENDING_APPROVAL (membebaskan barang & indeks aktif + AuditLog), menolak non-pemilik (403), dan menolak pinjaman ACTIVE (422)', async () => {
+			const { asset } = await createAsset(adminActor, {
+				name: 'Kamera Mirrorless Uji Cancel',
+				categoryId: approvalCategoryId,
+				homeLocationId: locationId
+			});
+			const checkoutEv = await mintEvidence(borrowerA.id, 'CHECKOUT');
+			const { loan } = await createLoan(borrowerA, {
+				purpose: 'Dokumentasi Acara',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString(),
+				items: [{ assetId: asset.id, checkoutEvidenceId: checkoutEv.id }]
+			});
+			expect(loan.status).toBe('PENDING_APPROVAL');
+
+			const callCancelEndpoint = async (
+				actor: PolicyUser,
+				loanId: string,
+				body?: Record<string, unknown>
+			) => {
+				const req = new Request(`http://itam.internal/api/v1/loans/${loanId}/cancel`, {
+					method: 'POST',
+					headers: body ? { 'content-type': 'application/json' } : {},
+					body: body ? JSON.stringify(body) : undefined
+				});
+				return cancelLoanPostHandler({
+					url: new URL(req.url),
+					request: req,
+					params: { id: loanId },
+					locals: {
+						requestId: `req-cancel-${randomUUID()}`,
+						user: {
+							id: actor.id,
+							name: 'Actor Cancel',
+							email: `${actor.id}@itam.local`,
+							role: actor.role,
+							isActive: actor.isActive !== false
+						},
+						sessionId: null
+					},
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+			};
+
+			// 1. Peminjam lain (borrowerB) dan Petugas yang bukan pemilik ditolak 403 FORBIDDEN
+			const resForbiddenBorrower = await callCancelEndpoint(borrowerB, loan.id);
+			expect(resForbiddenBorrower.status).toBe(403);
+
+			const resForbiddenOfficer = await callCancelEndpoint(officerActor, loan.id);
+			expect(resForbiddenOfficer.status).toBe(403);
+
+			// 2. Pemilik pinjaman (borrowerA) membatalkan -> 200 CANCELLED, Asset kembali AVAILABLE, LoanItem.returnedAt terisi
+			const resOwnerCancel = await callCancelEndpoint(borrowerA, loan.id, {
+				reason: 'Acara ditunda ke minggu depan'
+			});
+			expect(resOwnerCancel.status).toBe(200);
+			const ownerCancelJson = await resOwnerCancel.json();
+			expect(ownerCancelJson.loan.status).toBe('CANCELLED');
+			expect(ownerCancelJson.loan.completedAt).toBeTruthy();
+
+			const refreshedAsset = await prisma.asset.findUniqueOrThrow({ where: { id: asset.id } });
+			expect(refreshedAsset.status).toBe('AVAILABLE');
+
+			const refreshedItems = await prisma.loanItem.findMany({ where: { loanId: loan.id } });
+			expect(refreshedItems.every((it) => it.returnedAt !== null)).toBe(true);
+
+			const cancelAudit = await prisma.auditLog.findFirst({
+				where: { entityType: 'Loan', entityId: loan.id, action: 'LOAN_CANCELLED' }
+			});
+			expect(cancelAudit).not.toBeNull();
+
+			const assetAudit = await prisma.auditLog.findFirst({
+				where: {
+					entityType: 'Asset',
+					entityId: asset.id,
+					action: 'ASSET_STATUS_CHANGED'
+				},
+				orderBy: { createdAt: 'desc' }
+			});
+			expect(assetAudit?.after).toMatchObject({
+				status: 'AVAILABLE',
+				loanId: loan.id,
+				reason: 'LOAN_CANCELLED'
+			});
+
+			// 3. Barang yang baru dibatalkan langsung bebas dari one_active_loan_per_asset dan bisa dipinjam kembali, lalu ADMIN bisa membatalkan
+			const checkoutEv2 = await mintEvidence(borrowerB.id, 'CHECKOUT');
+			const { loan: loan2 } = await createLoan(borrowerB, {
+				purpose: 'Dokumentasi Pengganti',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString(),
+				items: [{ assetId: asset.id, checkoutEvidenceId: checkoutEv2.id }]
+			});
+			expect(loan2.status).toBe('PENDING_APPROVAL');
+
+			const resAdminCancel = await callCancelEndpoint(adminActor, loan2.id);
+			expect(resAdminCancel.status).toBe(200);
+			const adminCancelJson = await resAdminCancel.json();
+			expect(adminCancelJson.loan.status).toBe('CANCELLED');
+
+			// 4. Membatalkan pinjaman yang sudah ACTIVE (bukan PENDING_APPROVAL) wajib ditolak 422 INVALID_STATUS_TRANSITION
+			const { asset: activeAsset } = await createAsset(adminActor, {
+				name: 'Mouse Uji Cancel Active',
+				categoryId: normalCategoryId,
+				homeLocationId: locationId
+			});
+			const checkoutEv3 = await mintEvidence(borrowerA.id, 'CHECKOUT');
+			const { loan: activeLoan } = await createLoan(borrowerA, {
+				purpose: 'Kerja Harian',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString(),
+				items: [{ assetId: activeAsset.id, checkoutEvidenceId: checkoutEv3.id }]
+			});
+			expect(activeLoan.status).toBe('ACTIVE');
+
+			const resCancelActive = await callCancelEndpoint(borrowerA, activeLoan.id);
+			expect(resCancelActive.status).toBe(422);
+			const cancelActiveJson = await resCancelActive.json();
+			expect(cancelActiveJson.error.code).toBe('INVALID_STATUS_TRANSITION');
 		});
 	});
 });

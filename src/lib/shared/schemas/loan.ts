@@ -77,6 +77,10 @@ export const rejectLoanSchema = z.object({
 	reason: z.string().trim().min(3, 'Alasan penolakan wajib diisi minimal 3 karakter.').max(1000)
 });
 
+export const cancelLoanSchema = z.object({
+	reason: z.string().trim().max(1000).nullable().optional()
+});
+
 export const loanStatusEnumSchema = z.enum([
 	'PENDING_APPROVAL',
 	'REJECTED',
