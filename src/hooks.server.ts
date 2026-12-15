@@ -144,9 +144,14 @@ export const handle: Handle = async ({ event, resolve }) => {
 		}
 	}
 
-	// #5, #1 & #7: Refresh otomatis sesi berbasis cookie ketika access token kedaluwarsa, dikecualikan untuk login/refresh/logout dan request cross-site
+	// #5, #1 & #7: Refresh otomatis sesi berbasis cookie ketika access token kedaluwarsa, dikecualikan untuk login/refresh/logout, endpoint publik QR Lapor Cepat (2A-2), dan request cross-site
+	const isPublicGuestEndpoint =
+		event.url.pathname.startsWith('/api/v1/quick-report/') ||
+		event.url.pathname === '/api/v1/outages/active';
 	const isAuthTokenEndpoint =
-		isPublicTokenBootstrapEndpoint || event.url.pathname === '/api/v1/auth/logout';
+		isPublicTokenBootstrapEndpoint ||
+		event.url.pathname === '/api/v1/auth/logout' ||
+		isPublicGuestEndpoint;
 	const isCrossSiteFetch = event.request.headers.get('sec-fetch-site') === 'cross-site';
 	const canAutoRefreshCookie =
 		!event.locals.user &&

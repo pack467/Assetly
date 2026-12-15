@@ -11,6 +11,18 @@ import {
 } from '../src/routes/api/v1/outages/+server';
 import { PATCH as outagePatchHandler } from '../src/routes/api/v1/outages/[id]/+server';
 import { GET as activeOutagesGetHandler } from '../src/routes/api/v1/outages/active/+server';
+import { createAsset } from '../src/lib/server/services/assetService';
+import { createTicketCategory } from '../src/lib/server/services/supportTicketService';
+import { deletePrivateEvidenceFile, MAX_EVIDENCE_BYTES } from '../src/lib/server/storage';
+import {
+	GET as quickReportGetHandler,
+	POST as quickReportPostHandler
+} from '../src/routes/api/v1/quick-report/[token]/+server';
+import {
+	QUICK_REPORT_GET_MAX_PER_IP,
+	QUICK_REPORT_POST_MAX_PER_IP_TOKEN,
+	resetPublicRateLimitForTest
+} from '../src/lib/server/http/publicRateLimit';
 
 describe('Tahap 2A-2: QR Lapor Cepat Ruangan/Aset (/lapor/[token]) & Banner Gangguan Massal + Log Downtime', () => {
 	let adminActor: PolicyUser;
@@ -354,6 +366,304 @@ describe('Tahap 2A-2: QR Lapor Cepat Ruangan/Aset (/lapor/[token]) & Banner Gang
 					'OUTAGE_ANNOUNCEMENT_RESOLVED'
 				])
 			);
+		});
+	});
+
+	describe('3. Endpoint Publik Ber-Rate-Limit /api/v1/quick-report/[token] (QR Ruangan & Aset, Rotasi 404 Identik, Foto JPEG, Alert IT, Anti-Leak & 429)', () => {
+		const createdGuestImageKeys: string[] = [];
+
+		afterAll(async () => {
+			for (const key of createdGuestImageKeys) {
+				await deletePrivateEvidenceFile(key);
+			}
+		});
+
+		function buildValidJpegBuffer(byteLength = 2048): Buffer {
+			const header = Buffer.from([
+				0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00
+			]);
+			const footer = Buffer.from([0xff, 0xd9]);
+			const bodyLen = Math.max(0, byteLength - header.length - footer.length);
+			return Buffer.concat([header, Buffer.alloc(bodyLen, 0x55), footer]);
+		}
+
+		it('menerima token QR Ruangan & Asset.qrToken untuk membuat tiket QUICK_QR + foto JPEG + alert IT tanpa sesi login, menyamakan 404 token asing & dirotasi, menyembunyikan data internal/rootCauseNote, dan menahan banjir request dengan 429 RATE_LIMITED', async () => {
+			resetPublicRateLimitForTest();
+			const suffix = randomUUID().slice(0, 6);
+			const PRIVATE_ROOT_CAUSE = `INTERNAL_ISP_ROOT_CAUSE_QR_${randomUUID()}`;
+
+			// Siapkan kategori tiket, kategori aset, aset ber-qrToken, dan outage aktif dengan rootCauseNote rahasia
+			const { category: ticketCat } = await createTicketCategory(adminActor, {
+				name: `AV & Proyektor QR ${suffix}`,
+				defaultType: 'INCIDENT',
+				responseSlaMinutes: 30,
+				resolveSlaMinutes: 180,
+				isActive: true
+			});
+
+			const assetCat = await prisma.category.create({
+				data: { name: `Perangkat Rapat QR ${suffix}`, requiresApproval: false }
+			});
+			const { asset: roomProjector } = await createAsset(adminActor, {
+				name: `Proyektor Epson Ruang Meeting ${suffix}`,
+				categoryId: assetCat.id,
+				homeLocationId: locationId,
+				serialNumber: `SN-SECRET-${suffix}`
+			});
+			const assetDb = await prisma.asset.findUniqueOrThrow({ where: { id: roomProjector.id } });
+
+			// Buat 1 outage aktif ber-showBanner=true dengan rootCauseNote internal
+			const activeOutage = await prisma.outageAnnouncement.create({
+				data: {
+					title: 'Gangguan WiFi Tamu Lantai 3',
+					message: 'Controller WiFi sedang direstart, estimasi pulih 15 menit.',
+					serviceName: 'WiFi Kantor',
+					severity: 'DEGRADED',
+					status: 'ACTIVE',
+					showBanner: true,
+					rootCauseNote: PRIVATE_ROOT_CAUSE,
+					createdById: adminActor.id
+				}
+			});
+
+			// Terbitkan QR Ruangan baru
+			const qrIssueUrl = new URL(`http://itam.internal/api/v1/locations/${locationId}/quick-qr`);
+			const issueRes = await locationQuickQrPostHandler({
+				url: qrIssueUrl,
+				request: new Request(qrIssueUrl.toString(), { method: 'POST' }),
+				params: { id: locationId },
+				locals: { requestId: 'req-qqr-3a', user: makeLocalsUser(adminActor), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			const roomToken1: string = (await issueRes.json()).quickReportToken;
+
+			const callQuickGet = async (token: string, ip = '203.0.113.10') => {
+				const u = new URL(`http://itam.internal/api/v1/quick-report/${encodeURIComponent(token)}`);
+				return quickReportGetHandler({
+					url: u,
+					request: new Request(u.toString()),
+					params: { token },
+					locals: { requestId: `req-qg-${randomUUID()}`, user: null, sessionId: null },
+					getClientAddress: () => ip
+				} as never);
+			};
+
+			const callQuickPostJson = async (
+				token: string,
+				body: Record<string, unknown>,
+				ip = '203.0.113.10'
+			) => {
+				const u = new URL(`http://itam.internal/api/v1/quick-report/${encodeURIComponent(token)}`);
+				return quickReportPostHandler({
+					url: u,
+					request: new Request(u.toString(), {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify(body)
+					}),
+					params: { token },
+					locals: { requestId: `req-qp-${randomUUID()}`, user: null, sessionId: null },
+					getClientAddress: () => ip
+				} as never);
+			};
+
+			// 1. GET dengan token QR Ruangan yang sah: tanpa login, tanpa kebocoran UUID lokasi, koordinat, qrToken, atau rootCauseNote
+			const resRoomGet = await callQuickGet(roomToken1);
+			expect(resRoomGet.status).toBe(200);
+			expect(resRoomGet.headers.get('set-cookie')).toBeNull();
+			const rawRoomGet = await resRoomGet.text();
+			expect(rawRoomGet).not.toContain(PRIVATE_ROOT_CAUSE);
+			expect(rawRoomGet).not.toContain('"rootCauseNote"');
+			expect(rawRoomGet).not.toContain(locationId);
+			expect(rawRoomGet).not.toContain(roomToken1);
+			expect(rawRoomGet).not.toContain('"latitude"');
+			expect(rawRoomGet).not.toContain('"longitude"');
+			expect(rawRoomGet).not.toContain('"quickReportToken"');
+
+			const roomGetJson = JSON.parse(rawRoomGet);
+			expect(roomGetJson.target.kind).toBe('LOCATION');
+			expect(roomGetJson.categories.some((c: { id: string }) => c.id === ticketCat.id)).toBe(true);
+			expect(roomGetJson.outages.some((o: { id: string }) => o.id === activeOutage.id)).toBe(true);
+
+			// 2. Validasi Zod: POST tanpa guestReporterNik DAN tanpa guestReporterContact wajib ditolak 400
+			const resMissingIdentity = await callQuickPostJson(roomToken1, {
+				guestReporterName: 'Budi Staf Marketing',
+				categoryId: ticketCat.id,
+				title: 'AC atau TV ruang rapat mati',
+				description: 'Layar TV HDMI tidak menyala sama sekali.'
+			});
+			expect(resMissingIdentity.status).toBe(400);
+
+			// 3. POST dengan token QR Ruangan yang sah -> membuat SupportTicket source=QUICK_QR + AuditLog + Alert Telegram/WA, tanpa sesi/cookie!
+			const resRoomPost = await callQuickPostJson(roomToken1, {
+				guestReporterName: 'Rina Divisi HRD',
+				guestReporterContact: '081298765432',
+				categoryId: ticketCat.id,
+				title: 'Kabel HDMI meja rapat putus konektornya',
+				description: 'Pin konektor HDMI bengkok sehingga laptop tidak terdeteksi ke TV.'
+			});
+			expect(resRoomPost.status).toBe(201);
+			expect(resRoomPost.headers.get('set-cookie')).toBeNull();
+			const roomPostRaw = await resRoomPost.text();
+			expect(roomPostRaw).not.toContain('accessToken');
+			expect(roomPostRaw).not.toContain('refreshToken');
+			const roomCreatedTicket = JSON.parse(roomPostRaw).ticket;
+			expect(roomCreatedTicket.code).toMatch(/^TKT-\d{6}-\d{4}$/);
+
+			const dbRoomTicket = await prisma.supportTicket.findUniqueOrThrow({
+				where: { code: roomCreatedTicket.code }
+			});
+			expect(dbRoomTicket.source).toBe('QUICK_QR');
+			expect(dbRoomTicket.requesterId).toBeNull();
+			expect(dbRoomTicket.locationId).toBe(locationId);
+			expect(dbRoomTicket.guestReporterName).toBe('Rina Divisi HRD');
+			expect(dbRoomTicket.guestReporterContact).toBe('081298765432');
+
+			const quickNotifs = await prisma.notificationDelivery.findMany({
+				where: {
+					eventType: 'TICKET_QUICK_QR_CREATED',
+					dedupeKey: { contains: dbRoomTicket.id }
+				}
+			});
+			expect(quickNotifs.length).toBeGreaterThanOrEqual(1);
+
+			// 4. Token tidak dikenal vs Token lama setelah dirotasi -> keduanya menghasilkan 404 dengan kode & pesan IDENTIK
+			const resUnknownToken = await callQuickGet(`token-tidak-pernah-ada-${randomUUID()}`);
+			expect(resUnknownToken.status).toBe(404);
+			const unknownErrJson = await resUnknownToken.json();
+
+			// Rotasi QR Ruangan
+			const rotateRes = await locationQuickQrPostHandler({
+				url: qrIssueUrl,
+				request: new Request(qrIssueUrl.toString(), { method: 'POST' }),
+				params: { id: locationId },
+				locals: { requestId: 'req-qqr-3b', user: makeLocalsUser(adminActor), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			const roomToken2: string = (await rotateRes.json()).quickReportToken;
+			expect(roomToken2).not.toBe(roomToken1);
+
+			// Token lama (roomToken1) langsung batal di GET maupun POST dengan pesan 404 identik
+			const resOldTokenGet = await callQuickGet(roomToken1);
+			expect(resOldTokenGet.status).toBe(404);
+			const oldTokenErrJson = await resOldTokenGet.json();
+			expect(oldTokenErrJson.error.code).toBe('NOT_FOUND');
+			expect(oldTokenErrJson.error.message).toBe(unknownErrJson.error.message);
+
+			const resOldTokenPost = await callQuickPostJson(roomToken1, {
+				guestReporterName: 'Tamu Token Lama',
+				guestReporterNik: 'EMP-901',
+				categoryId: ticketCat.id,
+				title: 'Tes token lama yang sudah dirotasi',
+				description: 'Harus ditolak 404.'
+			});
+			expect(resOldTokenPost.status).toBe(404);
+
+			// Sedangkan token baru (roomToken2) langsung berlaku
+			expect((await callQuickGet(roomToken2)).status).toBe(200);
+
+			// 5. Scan Asset.qrToken pada GET & POST multipart/form-data dengan foto JPEG kamera (serta penolakan > 5 MB = 413)
+			const resAssetGet = await callQuickGet(assetDb.qrToken, '203.0.113.20');
+			expect(resAssetGet.status).toBe(200);
+			const rawAssetGet = await resAssetGet.text();
+			expect(rawAssetGet).not.toContain(assetDb.id);
+			expect(rawAssetGet).not.toContain(assetDb.qrToken);
+			expect(rawAssetGet).not.toContain(`SN-SECRET-${suffix}`);
+			const assetGetJson = JSON.parse(rawAssetGet);
+			expect(assetGetJson.target.kind).toBe('ASSET');
+			expect(assetGetJson.target.assetCode).toBe(assetDb.code);
+
+			// Uji penolakan foto > 5 MB (413)
+			const oversizeForm = new FormData();
+			oversizeForm.set('guestReporterName', 'Andi Operasional');
+			oversizeForm.set('guestReporterNik', 'NIK-4455');
+			oversizeForm.set('categoryId', ticketCat.id);
+			oversizeForm.set('title', 'Lampu proyektor berkedip merah');
+			oversizeForm.set('description', 'Indikator lamp temp menyala merah setelah 10 menit.');
+			const oversizeBlob = new File([new Uint8Array(MAX_EVIDENCE_BYTES + 1024)], 'oversize.jpg', {
+				type: 'image/jpeg'
+			});
+			oversizeForm.set('file', oversizeBlob, 'oversize.jpg');
+
+			const assetPostUrl = new URL(
+				`http://itam.internal/api/v1/quick-report/${encodeURIComponent(assetDb.qrToken)}`
+			);
+			const resOversize = await quickReportPostHandler({
+				url: assetPostUrl,
+				request: new Request(assetPostUrl.toString(), { method: 'POST', body: oversizeForm }),
+				params: { token: assetDb.qrToken },
+				locals: { requestId: 'req-qp-over', user: null, sessionId: null },
+				getClientAddress: () => '203.0.113.21'
+			} as never);
+			expect(resOversize.status).toBe(413);
+
+			// Uji unggah foto JPEG kamera valid <= 5 MB pada Asset.qrToken
+			const validJpeg = buildValidJpegBuffer(4096);
+			const validForm = new FormData();
+			validForm.set('guestReporterName', 'Andi Operasional');
+			validForm.set('guestReporterNik', 'NIK-4455');
+			validForm.set('categoryId', ticketCat.id);
+			validForm.set('title', 'Lampu proyektor berkedip merah');
+			validForm.set('description', 'Indikator lamp temp menyala merah setelah 10 menit.');
+			validForm.set(
+				'file',
+				new File([new Uint8Array(validJpeg)], 'camera.jpg', { type: 'image/jpeg' }),
+				'camera.jpg'
+			);
+
+			const resAssetPost = await quickReportPostHandler({
+				url: assetPostUrl,
+				request: new Request(assetPostUrl.toString(), { method: 'POST', body: validForm }),
+				params: { token: assetDb.qrToken },
+				locals: { requestId: 'req-qp-asset', user: null, sessionId: null },
+				getClientAddress: () => '203.0.113.22'
+			} as never);
+			expect(resAssetPost.status).toBe(201);
+			const assetTicketCode: string = (await resAssetPost.json()).ticket.code;
+
+			const dbAssetTicket = await prisma.supportTicket.findUniqueOrThrow({
+				where: { code: assetTicketCode },
+				include: { evidences: { include: { evidence: true } } }
+			});
+			expect(dbAssetTicket.source).toBe('QUICK_QR');
+			expect(dbAssetTicket.assetId).toBe(assetDb.id);
+			expect(dbAssetTicket.locationId).toBe(locationId);
+			expect(dbAssetTicket.evidences).toHaveLength(1);
+			expect(dbAssetTicket.evidences[0].evidence.userId).toBeNull();
+			expect(dbAssetTicket.evidences[0].evidence.purpose).toBe('TICKET');
+			createdGuestImageKeys.push(dbAssetTicket.evidences[0].evidence.imageKey);
+
+			// 6. Banjir request dari satu IP ditahan dengan 429 RATE_LIMITED (baik POST maupun GET)
+			const floodPostIp = '198.51.100.77';
+			let lastPostStatus = 0;
+			for (let i = 0; i < QUICK_REPORT_POST_MAX_PER_IP_TOKEN + 1; i++) {
+				const r = await callQuickPostJson(
+					roomToken2,
+					{
+						guestReporterName: `Pelapor Flood ${i}`,
+						guestReporterNik: `NIK-${i}`,
+						categoryId: ticketCat.id,
+						title: `Tes flood laporan ke-${i}`,
+						description: 'Pengujian pembatasan laju (rate limit) endpoint publik.'
+					},
+					floodPostIp
+				);
+				lastPostStatus = r.status;
+				if (i === QUICK_REPORT_POST_MAX_PER_IP_TOKEN) {
+					expect(r.status).toBe(429);
+					const errJson = await r.json();
+					expect(errJson.error.code).toBe('RATE_LIMITED');
+				}
+			}
+			expect(lastPostStatus).toBe(429);
+
+			const floodGetIp = '198.51.100.88';
+			let lastGetStatus = 0;
+			for (let i = 0; i < QUICK_REPORT_GET_MAX_PER_IP + 1; i++) {
+				const r = await callQuickGet(roomToken2, floodGetIp);
+				lastGetStatus = r.status;
+			}
+			expect(lastGetStatus).toBe(429);
 		});
 	});
 });

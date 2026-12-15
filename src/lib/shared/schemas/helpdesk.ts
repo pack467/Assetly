@@ -225,3 +225,52 @@ export const updateOutageSchema = z.object({
 	resolvedAt: z.string().trim().min(8).nullable().optional(),
 	rootCauseNote: z.string().trim().max(3000).nullable().optional()
 });
+
+export const submitQuickReportSchema = z
+	.object({
+		guestReporterName: z
+			.string()
+			.trim()
+			.min(2, 'Nama pelapor wajib diisi minimal 2 karakter.')
+			.max(120, 'Nama pelapor maksimal 120 karakter.'),
+		guestReporterNik: z
+			.string()
+			.trim()
+			.max(60, 'NIK / Divisi maksimal 60 karakter.')
+			.nullable()
+			.optional(),
+		guestReporterContact: z
+			.string()
+			.trim()
+			.max(100, 'Kontak WA / Ekstensi maksimal 100 karakter.')
+			.nullable()
+			.optional(),
+		categoryId: z.string().uuid('Kategori kendala wajib dipilih.'),
+		type: supportTicketTypeSchema.optional(),
+		title: z
+			.string()
+			.trim()
+			.min(3, 'Judul singkat kendala minimal 3 karakter.')
+			.max(200, 'Judul kendala maksimal 200 karakter.'),
+		description: z
+			.string()
+			.trim()
+			.min(3, 'Rincian kendala minimal 3 karakter.')
+			.max(4000, 'Rincian kendala maksimal 4000 karakter.'),
+		imageBase64: z.string().trim().nullable().optional(),
+		mimeType: z.string().trim().max(80).optional()
+	})
+	.superRefine((val, ctx) => {
+		const hasNik = Boolean(val.guestReporterNik && val.guestReporterNik.trim().length >= 2);
+		const hasContact = Boolean(
+			val.guestReporterContact && val.guestReporterContact.trim().length >= 3
+		);
+		if (!hasNik && !hasContact) {
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				path: ['guestReporterContact'],
+				message:
+					'Mohon isi minimal salah satu: NIK/Divisi atau Nomor WhatsApp/Ekstensi agar tim IT dapat mengonfirmasi.'
+			});
+		}
+	});
