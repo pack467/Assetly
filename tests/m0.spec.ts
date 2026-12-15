@@ -22,11 +22,11 @@ import {
 	sweepExpiredRateLimitBuckets
 } from '../src/lib/server/auth/rateLimit';
 import {
-	 signAccessToken,
-	 verifyAccessToken,
-	 getAccessSecret,
-	 ACCESSTOKEN_COOKIE,
-	 REFRESHTOKEN_COOKIE
+	signAccessToken,
+	verifyAccessToken,
+	getAccessSecret,
+	ACCESSTOKEN_COOKIE,
+	REFRESHTOKEN_COOKIE
 } from '../src/lib/server/auth/tokens';
 import { SignJWT } from 'jose';
 import { GET as healthHandler } from '../src/routes/api/v1/health/+server';

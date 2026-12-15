@@ -114,9 +114,10 @@ export function mapEvidenceDto<T extends Record<string, unknown> | null | undefi
 	return clone as T;
 }
 
-export function mapEvidenceResponseDto<
-	T extends { evidence: Record<string, unknown> }
->(actor: PolicyUser | null | undefined, payload: T): T {
+export function mapEvidenceResponseDto<T extends { evidence: Record<string, unknown> }>(
+	actor: PolicyUser | null | undefined,
+	payload: T
+): T {
 	return {
 		...payload,
 		evidence: mapEvidenceDto(actor, payload.evidence)
@@ -169,18 +170,20 @@ export function mapAssetRecordDto<T extends Record<string, unknown> | null | und
 	return clone as T;
 }
 
-export function mapAssetListResponseDto<
-	T extends { items: Array<Record<string, unknown>> }
->(actor: PolicyUser | null | undefined, payload: T): T {
+export function mapAssetListResponseDto<T extends { items: Array<Record<string, unknown>> }>(
+	actor: PolicyUser | null | undefined,
+	payload: T
+): T {
 	return {
 		...payload,
 		items: payload.items.map((item) => mapAssetRecordDto(actor, item))
 	};
 }
 
-export function mapAssetDetailResponseDto<
-	T extends { asset: Record<string, unknown> }
->(actor: PolicyUser | null | undefined, payload: T): T {
+export function mapAssetDetailResponseDto<T extends { asset: Record<string, unknown> }>(
+	actor: PolicyUser | null | undefined,
+	payload: T
+): T {
 	return {
 		...payload,
 		asset: mapAssetRecordDto(actor, payload.asset)
@@ -249,18 +252,20 @@ export function mapLoanRecordDto<T extends Record<string, unknown> | null | unde
 	return clone as T;
 }
 
-export function mapLoanListResponseDto<
-	T extends { items: Array<Record<string, unknown>> }
->(actor: PolicyUser | null | undefined, payload: T): T {
+export function mapLoanListResponseDto<T extends { items: Array<Record<string, unknown>> }>(
+	actor: PolicyUser | null | undefined,
+	payload: T
+): T {
 	return {
 		...payload,
 		items: payload.items.map((item) => mapLoanRecordDto(actor, item))
 	};
 }
 
-export function mapLoanSingleResponseDto<
-	T extends { loan: Record<string, unknown> }
->(actor: PolicyUser | null | undefined, payload: T): T {
+export function mapLoanSingleResponseDto<T extends { loan: Record<string, unknown> }>(
+	actor: PolicyUser | null | undefined,
+	payload: T
+): T {
 	return {
 		...payload,
 		loan: mapLoanRecordDto(actor, payload.loan)
@@ -307,18 +312,20 @@ export function mapHandoverRecordDto<T extends Record<string, unknown> | null | 
 	return clone as T;
 }
 
-export function mapHandoverListResponseDto<
-	T extends { items: Array<Record<string, unknown>> }
->(actor: PolicyUser | null | undefined, payload: T): T {
+export function mapHandoverListResponseDto<T extends { items: Array<Record<string, unknown>> }>(
+	actor: PolicyUser | null | undefined,
+	payload: T
+): T {
 	return {
 		...payload,
 		items: payload.items.map((item) => mapHandoverRecordDto(actor, item))
 	};
 }
 
-export function mapHandoverSingleResponseDto<
-	T extends { handover: Record<string, unknown> }
->(actor: PolicyUser | null | undefined, payload: T): T {
+export function mapHandoverSingleResponseDto<T extends { handover: Record<string, unknown> }>(
+	actor: PolicyUser | null | undefined,
+	payload: T
+): T {
 	return {
 		...payload,
 		handover: mapHandoverRecordDto(actor, payload.handover)

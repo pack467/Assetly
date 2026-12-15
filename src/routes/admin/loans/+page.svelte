@@ -143,9 +143,11 @@
 			<strong>Catatan Sinyal Lokasi Palsu (BR-07):</strong> Browser web dan plugin standar
 			<code>@capacitor/geolocation</code> v7 tidak mengekspos flag
 			<code>Location.isMock()</code> milik OS Android kecuali bridge native
-			<code>ItamMockLocation</code> dipasang pada paket APK. Tinjau penanda risiko jarak
-			(<code>FAR_FROM_LOCATION</code>), lompatan tak wajar (<code>IMPOSSIBLE_JUMP</code>), koordinat
-			berulang (<code>REPEATED_COORDS</code>), akurasi nol, serta watermark foto secara bersamaan.
+			<code>ItamMockLocation</code> dipasang pada paket APK. Tinjau penanda risiko jarak (<code
+				>FAR_FROM_LOCATION</code
+			>), lompatan tak wajar (<code>IMPOSSIBLE_JUMP</code>), koordinat berulang (<code
+				>REPEATED_COORDS</code
+			>), akurasi nol, serta watermark foto secara bersamaan.
 		</div>
 	</div>
 
@@ -294,7 +296,8 @@
 											{/if}
 											{#if ev.clockSkewSec !== undefined}
 												<div>
-													Selisih Jam Saat Unggah (Clock Skew): {ev.clockSkewSec ?? 0} detik · Selisih Mentah:
+													Selisih Jam Saat Unggah (Clock Skew): {ev.clockSkewSec ?? 0} detik · Selisih
+													Mentah:
 													{ev.rawClockSkewSec ?? ev.clockSkewSec ?? 0} detik
 												</div>
 											{/if}

@@ -53,10 +53,7 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 	let borrowerA: PolicyUser;
 	let borrowerB: PolicyUser;
 
-	async function mintEvidence(
-		actor: PolicyUser,
-		purpose: 'CHECKOUT' | 'RETURN' | 'HANDOVER'
-	) {
+	async function mintEvidence(actor: PolicyUser, purpose: 'CHECKOUT' | 'RETURN' | 'HANDOVER') {
 		const res = await uploadEvidence(actor, {
 			meta: {
 				purpose,
@@ -520,9 +517,7 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 			]);
 
 			const winners = confirmRace.filter((r) => r.status === 'fulfilled');
-			const losers = confirmRace.filter(
-				(r): r is PromiseRejectedResult => r.status === 'rejected'
-			);
+			const losers = confirmRace.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
 
 			expect(winners).toHaveLength(1);
 			expect(losers).toHaveLength(1);
@@ -1124,9 +1119,7 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 					loanItemId: item.loanItemId,
 					reason: 'Masih dipakai lembur #13',
 					responsibleUserId:
-						item.loanItemId === wonOpLoan.items[0].id
-							? randomUUID()
-							: item.defaultResponsibleUserId
+						item.loanItemId === wonOpLoan.items[0].id ? randomUUID() : item.defaultResponsibleUserId
 				}));
 
 				await expect(

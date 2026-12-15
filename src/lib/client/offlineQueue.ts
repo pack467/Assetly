@@ -155,12 +155,8 @@ export function createMemoryOfflineQueueStorage(): OfflineQueueStorage {
 			map.delete(clientOpId);
 			notifyOfflineQueueChanged();
 		},
-		async clearByStates(
-			states: OfflineSyncState[],
-			userId?: string | null
-		): Promise<number> {
-			const activeUserId =
-				userId !== undefined ? userId : await resolveCurrentOfflineUserId();
+		async clearByStates(states: OfflineSyncState[], userId?: string | null): Promise<number> {
+			const activeUserId = userId !== undefined ? userId : await resolveCurrentOfflineUserId();
 			const stateSet = new Set(states);
 			let removed = 0;
 			for (const [key, item] of map.entries()) {
@@ -244,7 +240,9 @@ export function createIndexedDbOfflineQueueStorage(): OfflineQueueStorage {
 					};
 					tx.onabort = () => {
 						db.close();
-						reject(tx.error ?? new Error('Transaksi IndexedDB dibatalkan (ruang penyimpanan penuh)'));
+						reject(
+							tx.error ?? new Error('Transaksi IndexedDB dibatalkan (ruang penyimpanan penuh)')
+						);
 					};
 				});
 				notifyOfflineQueueChanged();
@@ -324,22 +322,15 @@ export function createIndexedDbOfflineQueueStorage(): OfflineQueueStorage {
 				});
 				notifyOfflineQueueChanged();
 			} catch (err) {
-				throw toStorageWriteError(
-					err,
-					'Gagal menghapus catatan dari penyimpanan lokal HP.'
-				);
+				throw toStorageWriteError(err, 'Gagal menghapus catatan dari penyimpanan lokal HP.');
 			}
 		},
 
-		async clearByStates(
-			states: OfflineSyncState[],
-			userId?: string | null
-		): Promise<number> {
+		async clearByStates(states: OfflineSyncState[], userId?: string | null): Promise<number> {
 			if (!isIndexedDbSupported()) {
 				return fallback.clearByStates(states, userId);
 			}
-			const activeUserId =
-				userId !== undefined ? userId : await resolveCurrentOfflineUserId();
+			const activeUserId = userId !== undefined ? userId : await resolveCurrentOfflineUserId();
 			const all = await this.listAll();
 			const stateSet = new Set(states);
 			const targets = all.filter(
@@ -376,10 +367,7 @@ export function createIndexedDbOfflineQueueStorage(): OfflineQueueStorage {
 				});
 				notifyOfflineQueueChanged();
 			} catch (err) {
-				throw toStorageWriteError(
-					err,
-					'Gagal mengosongkan antrean penyimpanan lokal HP.'
-				);
+				throw toStorageWriteError(err, 'Gagal mengosongkan antrean penyimpanan lokal HP.');
 			}
 		}
 	};

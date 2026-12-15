@@ -91,10 +91,7 @@ export function recordFailedLoginAttempt(key: string, now = Date.now()): void {
 	incrementBucket(key, WINDOW_MS, now);
 }
 
-export function assertLoginAllowed(
-	params: { email: string; ip?: string },
-	now = Date.now()
-): void {
+export function assertLoginAllowed(params: { email: string; ip?: string }, now = Date.now()): void {
 	const normalizedEmail = params.email.trim().toLowerCase();
 	const normalizedIp = (params.ip?.trim() || 'unknown').toLowerCase();
 
@@ -110,10 +107,7 @@ export function assertLoginAllowed(
 	assertBucketBelowMax(`acct_cool:${normalizedEmail}`, 1, now);
 }
 
-export function recordLoginFailure(
-	params: { email: string; ip?: string },
-	now = Date.now()
-): void {
+export function recordLoginFailure(params: { email: string; ip?: string }, now = Date.now()): void {
 	const normalizedEmail = params.email.trim().toLowerCase();
 	const normalizedIp = (params.ip?.trim() || 'unknown').toLowerCase();
 
@@ -157,9 +151,17 @@ export function clearPairLoginFailures(params: { email: string; ip?: string }): 
 export function clearLoginRateLimit(key: string): void {
 	buckets.delete(key);
 	const sepIdx = key.indexOf(':');
-	if (sepIdx > 0 && !key.startsWith('ip:') && !key.startsWith('acct:') && !key.startsWith('acct_cool:')) {
+	if (
+		sepIdx > 0 &&
+		!key.startsWith('ip:') &&
+		!key.startsWith('acct:') &&
+		!key.startsWith('acct_cool:')
+	) {
 		const emailPart = key.slice(0, sepIdx).trim().toLowerCase();
-		const ipPart = key.slice(sepIdx + 1).trim().toLowerCase();
+		const ipPart = key
+			.slice(sepIdx + 1)
+			.trim()
+			.toLowerCase();
 		if (ipPart) buckets.delete(`ip:${ipPart}`);
 		if (emailPart) {
 			buckets.delete(`acct:${emailPart}`);

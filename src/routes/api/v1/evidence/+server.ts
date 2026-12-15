@@ -5,10 +5,7 @@ import { mapEvidenceResponseDto } from '$lib/server/dto';
 import { assertCan } from '$lib/server/policy';
 import { uploadEvidence } from '$lib/server/services/evidenceService';
 import { MAX_EVIDENCE_BYTES } from '$lib/server/storage';
-import {
-	MAX_EVIDENCE_BASE64_CHARS,
-	uploadEvidenceMetaSchema
-} from '$lib/shared/schemas/loan';
+import { MAX_EVIDENCE_BASE64_CHARS, uploadEvidenceMetaSchema } from '$lib/shared/schemas/loan';
 import { AppError, toErrorResponse } from '$lib/shared/errors';
 
 const MAX_TRANSPORT_BODY_BYTES = 8 * 1024 * 1024; // 8 MB batas amplop multipart / base64 JSON

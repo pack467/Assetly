@@ -623,8 +623,8 @@ describe('Regresi Temuan Audit Kritis & Tinggi (K-02, K-03, K-04, T-01, T-02, T-
 			// Verifikasi persistensi lintas cold-restart APK melalui bridge nativePromise Preferences Capacitor 7
 			const nativePrefsStore = new Map<string, string>();
 			(
-				(globalThis as { window?: { Capacitor?: Record<string, unknown> } }).window!.Capacitor!
-			).nativePromise = async (
+				globalThis as { window?: { Capacitor?: Record<string, unknown> } }
+			).window!.Capacitor!.nativePromise = async (
 				pluginName: string,
 				methodName: string,
 				options?: { key?: string; value?: string }

@@ -103,9 +103,7 @@
 			<div class="mb-4 flex items-center gap-3">
 				<img src="/brand/assetly-mark.png" alt="Logo Assetly" class="h-10 w-10 object-contain" />
 				<img src="/brand/assetly-wordmark.png" alt="Assetly" class="h-7 w-auto object-contain" />
-				<span
-					class="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700"
-				>
+				<span class="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">
 					Web Admin
 				</span>
 			</div>

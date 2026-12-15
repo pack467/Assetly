@@ -1202,9 +1202,9 @@ describe('M4 Tahap 4B: Antrean Operasi Offline (/m/*), Unggah Foto Latar Belakan
 				},
 				noIdbStorage
 			);
-			expect((await noIdbStorage.listAll()).some((i) => i.clientOpId === fallbackSaved.clientOpId)).toBe(
-				true
-			);
+			expect(
+				(await noIdbStorage.listAll()).some((i) => i.clientOpId === fallbackSaved.clientOpId)
+			).toBe(true);
 
 			// B. Saat IndexedDB didukung di browser tetapi transaksi tulis gagal (mis. penyimpanan penuh / QuotaExceededError),
 			// adapter WAJIB melempar error yang jujur dan TIDAK boleh diam-diam menyimpan ke fallback memori
@@ -1271,7 +1271,9 @@ describe('M4 Tahap 4B: Antrean Operasi Offline (/m/*), Unggah Foto Latar Belakan
 					},
 					idbFailingStorage
 				)
-			).rejects.toThrowError(/Gagal menyimpan operasi ke penyimpanan lokal HP.*Data belum tersimpan/);
+			).rejects.toThrowError(
+				/Gagal menyimpan operasi ke penyimpanan lokal HP.*Data belum tersimpan/
+			);
 
 			// Pastikan item yang gagal ditulis TIDAK terselip palsu di memori maupun di listAll()
 			const itemsAfterFailedWrite = await idbFailingStorage.listAll();

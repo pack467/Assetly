@@ -178,8 +178,7 @@ async function executeSingleOperation(
 								// terapkan batas kausalitas ketat takenAtDevice agar tidak pernah menutup pinjaman baru orang lain.
 								const skewAllowanceMs =
 									activeLoanItem.loan.borrowerId === actor.id ? MAX_CLIENT_FUTURE_SKEW_MS : 0;
-								const maxBoundedByEvidenceMs =
-									returnEv.takenAtDevice.getTime() + skewAllowanceMs;
+								const maxBoundedByEvidenceMs = returnEv.takenAtDevice.getTime() + skewAllowanceMs;
 								if (maxBoundedByEvidenceMs < effectiveReturnCapturedAt.getTime()) {
 									effectiveReturnCapturedAt = new Date(maxBoundedByEvidenceMs);
 								}

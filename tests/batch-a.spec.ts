@@ -17,10 +17,7 @@ import { POST as loginPostHandler } from '../src/routes/api/v1/auth/login/+serve
 import { createMobileApiClient } from '../src/lib/client/api';
 import { createMemoryTokenStorage } from '../src/lib/client/tokenStorage';
 import { createMemoryOfflineQueueStorage } from '../src/lib/client/offlineQueue';
-import {
-	enqueueOfflineOperation,
-	syncPendingOperations
-} from '../src/lib/client/syncManager';
+import { enqueueOfflineOperation, syncPendingOperations } from '../src/lib/client/syncManager';
 
 function buildJpegBufferOfSize(byteLength: number): Buffer {
 	const header = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00]);
@@ -351,11 +348,7 @@ describe('Batch A: Upload Foto >512KB, FormData Sync, Error Mapping (413/400/409
 
 			// Saat ReadableStream Request.formData() gagal karena controller.error(SvelteKitError)
 			const streamWrappedErr = new TypeError('Failed to parse body as FormData.', {
-				cause: new SimulatedSvelteKitError(
-					413,
-					'Payload Too Large',
-					'Content-length exceeds limit'
-				)
+				cause: new SimulatedSvelteKitError(413, 'Payload Too Large', 'Content-length exceeds limit')
 			});
 			const wrapped413 = toErrorResponse(streamWrappedErr);
 			expect(wrapped413.status).toBe(413);

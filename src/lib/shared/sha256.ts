@@ -26,7 +26,7 @@ export function sha256HexFallback(input: string): string {
 	const bitLen = bytes.length * 8;
 
 	// Panjang total setelah tambah 0x80 + padding nol + panjang 64-bit big-endian (kelipatan 64 byte)
-	const paddedLen = (((bytes.length + 9 + 63) >> 6) << 6);
+	const paddedLen = ((bytes.length + 9 + 63) >> 6) << 6;
 	const buf = new Uint8Array(paddedLen);
 	buf.set(bytes);
 	buf[bytes.length] = 0x80;
@@ -93,9 +93,7 @@ export function sha256HexFallback(input: string): string {
 		h7 = (h7 + h) >>> 0;
 	}
 
-	return [h0, h1, h2, h3, h4, h5, h6, h7]
-		.map((v) => v.toString(16).padStart(8, '0'))
-		.join('');
+	return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, '0')).join('');
 }
 
 export const sha256Hex = sha256HexFallback;

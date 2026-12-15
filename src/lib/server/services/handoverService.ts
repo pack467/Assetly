@@ -53,8 +53,7 @@ export function generateHandoverDocumentNo(now = new Date()): string {
 	const parts = JAKARTA_DATE_PARTS.formatToParts(now);
 	const year = parts.find((p) => p.type === 'year')?.value ?? String(now.getUTCFullYear());
 	const month =
-		parts.find((p) => p.type === 'month')?.value ??
-		String(now.getUTCMonth() + 1).padStart(2, '0');
+		parts.find((p) => p.type === 'month')?.value ?? String(now.getUTCMonth() + 1).padStart(2, '0');
 	const day =
 		parts.find((p) => p.type === 'day')?.value ?? String(now.getUTCDate()).padStart(2, '0');
 	const randPart = randomBytes(3).toString('hex').toUpperCase();
@@ -767,9 +766,7 @@ export async function listHandovers(
 	]);
 
 	const participants = rawParticipants.map((p) =>
-		actor.role === 'BORROWER'
-			? { id: p.id, name: p.name, role: p.role }
-			: p
+		actor.role === 'BORROWER' ? { id: p.id, name: p.name, role: p.role } : p
 	);
 
 	return {

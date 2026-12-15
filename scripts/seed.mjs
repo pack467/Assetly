@@ -57,7 +57,9 @@ async function main() {
 				lastTotpStep: null
 			}
 		});
-		console.log(`Backfilled missing TOTP Base32 Secret for existing ADMIN ${existingAdmin.email}: ${secret.base32}`);
+		console.log(
+			`Backfilled missing TOTP Base32 Secret for existing ADMIN ${existingAdmin.email}: ${secret.base32}`
+		);
 	} else {
 		console.log(`Admin ${adminEmail} already exists.`);
 	}

@@ -18,7 +18,10 @@ import { GET as getAssetByCodeHandler } from '../src/routes/api/v1/assets/by-cod
 import { GET as getAssetByQrHandler } from '../src/routes/api/v1/assets/by-qr/[qrToken]/+server';
 import { POST as postEvidenceHandler } from '../src/routes/api/v1/evidence/+server';
 import { GET as getEvidenceByIdHandler } from '../src/routes/api/v1/evidence/[id]/+server';
-import { GET as getLoansHandler, POST as postLoanHandler } from '../src/routes/api/v1/loans/+server';
+import {
+	GET as getLoansHandler,
+	POST as postLoanHandler
+} from '../src/routes/api/v1/loans/+server';
 import { GET as getLoanByIdHandler } from '../src/routes/api/v1/loans/[id]/+server';
 import { POST as returnLoanItemHandler } from '../src/routes/api/v1/loan-items/[id]/return/+server';
 import {
@@ -31,7 +34,10 @@ import { GET as getShiftsListHandler } from '../src/routes/api/v1/shifts/+server
 import { GET as getCurrentShiftHandler } from '../src/routes/api/v1/shifts/current/+server';
 import { POST as openShiftHandler } from '../src/routes/api/v1/shifts/open/+server';
 import { POST as closeShiftHandler } from '../src/routes/api/v1/shifts/[id]/close/+server';
-import { GET as getSyncListHandler, POST as postSyncBatchHandler } from '../src/routes/api/v1/sync/+server';
+import {
+	GET as getSyncListHandler,
+	POST as postSyncBatchHandler
+} from '../src/routes/api/v1/sync/+server';
 import { hashPassword } from '../src/lib/server/auth/password';
 import { generateTotpSecret } from '../src/lib/server/auth/totp';
 import {
@@ -511,11 +517,17 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 			expect(getRateLimitBucketCount()).toBe(250);
 
 			// 20 detik kemudian (entri sudah kedaluwarsa, tetapi baru 20 detik sejak sweep terakhir < 60 detik) -> sweep ditahan!
-			recordFailedLoginAttempt('probe-before-1min@itam.local:203.0.113.2', expiredShortTtlStart + 20_000);
+			recordFailedLoginAttempt(
+				'probe-before-1min@itam.local:203.0.113.2',
+				expiredShortTtlStart + 20_000
+			);
 			expect(getRateLimitBucketCount()).toBe(251);
 
 			// 65 detik setelah sweep terakhir (>= 60 detik) -> sweep otomatis berjalan dan membersihkan seluruh 250 entri kedaluwarsa!
-			recordFailedLoginAttempt('probe-after-1min@itam.local:203.0.113.3', expiredShortTtlStart + 65_000);
+			recordFailedLoginAttempt(
+				'probe-after-1min@itam.local:203.0.113.3',
+				expiredShortTtlStart + 65_000
+			);
 			expect(getRateLimitBucketCount()).toBe(2);
 
 			// Bersihkan Map
@@ -718,7 +730,13 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 					status: 'COMPLETED',
 					completedAt: new Date(Date.now() - 43200_000),
 					items: {
-						create: [{ assetId: asset.id, returnedAt: new Date(Date.now() - 43200_000), returnCondition: 'NORMAL' }]
+						create: [
+							{
+								assetId: asset.id,
+								returnedAt: new Date(Date.now() - 43200_000),
+								returnCondition: 'NORMAL'
+							}
+						]
 					}
 				}
 			});
@@ -801,7 +819,9 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 				const scanOtherBorBody = await scanOtherBorRes.json();
 				expect(scanOtherBorBody.currentHolder).toBe(uBor1.name);
 				expect(scanOtherBorBody.activeLoanItem).toBeNull();
-				expect(JSON.stringify(scanOtherBorBody)).not.toContain('Keperluan Internal Aktif Borrower 1');
+				expect(JSON.stringify(scanOtherBorBody)).not.toContain(
+					'Keperluan Internal Aktif Borrower 1'
+				);
 
 				// Pemegang sendiri (bor1Actor) & petugas (officerActor) tetap menerima activeLoanItem untuk keperluan pengembalian
 				for (const authorizedReturner of [bor1Actor, officerActor]) {
@@ -928,10 +948,7 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 				}
 			});
 
-			async function uploadViaHttp(
-				actor: PolicyUser,
-				purpose: 'CHECKOUT' | 'RETURN' | 'HANDOVER'
-			) {
+			async function uploadViaHttp(actor: PolicyUser, purpose: 'CHECKOUT' | 'RETURN' | 'HANDOVER') {
 				const res = await postEvidenceHandler({
 					request: new Request('http://localhost/api/v1/evidence', {
 						method: 'POST',
@@ -1143,10 +1160,7 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 				'imageKey'
 			]);
 
-			function collectForbiddenKeyPaths(
-				node: unknown,
-				currentPath = '$'
-			): string[] {
+			function collectForbiddenKeyPaths(node: unknown, currentPath = '$'): string[] {
 				if (node === null || typeof node !== 'object') return [];
 				if (Array.isArray(node)) {
 					return node.flatMap((child, idx) =>
@@ -1166,10 +1180,9 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 
 			function assertNoForbiddenKeysRecursive(endpointLabel: string, payload: unknown) {
 				const found = collectForbiddenKeyPaths(payload);
-				expect(
-					found,
-					`Kebocoran key terlarang pada ${endpointLabel}: ${found.join(', ')}`
-				).toEqual([]);
+				expect(found, `Kebocoran key terlarang pada ${endpointLabel}: ${found.join(', ')}`).toEqual(
+					[]
+				);
 			}
 
 			const suffix = randomUUID().slice(0, 8);
@@ -1237,7 +1250,10 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 				})
 			]);
 
-			async function uploadWithLocation(actor: PolicyUser, purpose: 'CHECKOUT' | 'RETURN' | 'HANDOVER') {
+			async function uploadWithLocation(
+				actor: PolicyUser,
+				purpose: 'CHECKOUT' | 'RETURN' | 'HANDOVER'
+			) {
 				const res = await postEvidenceHandler({
 					request: new Request('http://localhost/api/v1/evidence', {
 						method: 'POST',
@@ -1293,21 +1309,30 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 					locals: { requestId: 'req-a2', user: nonAdmin, sessionId: 'sid' }
 				} as never);
 				expect(r2.status).toBe(200);
-				assertNoForbiddenKeysRecursive(`GET /api/v1/assets/:id (${nonAdmin.role})`, await r2.json());
+				assertNoForbiddenKeysRecursive(
+					`GET /api/v1/assets/:id (${nonAdmin.role})`,
+					await r2.json()
+				);
 
 				const r3 = await getAssetByCodeHandler({
 					params: { code: asset1.code },
 					locals: { requestId: 'req-a3', user: nonAdmin, sessionId: 'sid' }
 				} as never);
 				expect(r3.status).toBe(200);
-				assertNoForbiddenKeysRecursive(`GET /api/v1/assets/by-code/:code (${nonAdmin.role})`, await r3.json());
+				assertNoForbiddenKeysRecursive(
+					`GET /api/v1/assets/by-code/:code (${nonAdmin.role})`,
+					await r3.json()
+				);
 
 				const r4 = await getAssetByQrHandler({
 					params: { qrToken: qr1 },
 					locals: { requestId: 'req-a4', user: nonAdmin, sessionId: 'sid' }
 				} as never);
 				expect(r4.status).toBe(200);
-				assertNoForbiddenKeysRecursive(`GET /api/v1/assets/by-qr/:qrToken (${nonAdmin.role})`, await r4.json());
+				assertNoForbiddenKeysRecursive(
+					`GET /api/v1/assets/by-qr/:qrToken (${nonAdmin.role})`,
+					await r4.json()
+				);
 			}
 
 			// 2. Evidence GET, Loans POST/GET/detail, Handovers POST/confirm/GET, Return POST
@@ -1318,7 +1343,10 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 					locals: { requestId: 'req-ev-get', user: nonAdmin, sessionId: 'sid' }
 				} as never);
 				expect(evGetRes.status).toBe(200);
-				assertNoForbiddenKeysRecursive(`GET /api/v1/evidence/:id (${nonAdmin.role})`, await evGetRes.json());
+				assertNoForbiddenKeysRecursive(
+					`GET /api/v1/evidence/:id (${nonAdmin.role})`,
+					await evGetRes.json()
+				);
 			}
 
 			const loanPostRes = await postLoanHandler({
@@ -1352,7 +1380,10 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 					locals: { requestId: 'req-l-det', user: nonAdmin, sessionId: 'sid' }
 				} as never);
 				expect(lDet.status).toBe(200);
-				assertNoForbiddenKeysRecursive(`GET /api/v1/loans/:id (${nonAdmin.role})`, await lDet.json());
+				assertNoForbiddenKeysRecursive(
+					`GET /api/v1/loans/:id (${nonAdmin.role})`,
+					await lDet.json()
+				);
 			}
 
 			const hoEvId = await uploadWithLocation(officerActor, 'HANDOVER');
@@ -1384,7 +1415,10 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 				getClientAddress: () => '127.0.0.1'
 			} as never);
 			expect(hoConfRes.status).toBe(200);
-			assertNoForbiddenKeysRecursive('POST /api/v1/handovers/:id/confirm (BORROWER)', await hoConfRes.json());
+			assertNoForbiddenKeysRecursive(
+				'POST /api/v1/handovers/:id/confirm (BORROWER)',
+				await hoConfRes.json()
+			);
 
 			for (const nonAdmin of [borrowerActor, officerActor]) {
 				const hoList = await getHandoversHandler({
@@ -1392,7 +1426,10 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 					locals: { requestId: 'req-ho-l', user: nonAdmin, sessionId: 'sid' }
 				} as never);
 				expect(hoList.status).toBe(200);
-				assertNoForbiddenKeysRecursive(`GET /api/v1/handovers (${nonAdmin.role})`, await hoList.json());
+				assertNoForbiddenKeysRecursive(
+					`GET /api/v1/handovers (${nonAdmin.role})`,
+					await hoList.json()
+				);
 			}
 
 			// 3. Shift endpoints (open, current, close) untuk OFFICER
@@ -1420,16 +1457,22 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 			const retEvId = await uploadWithLocation(borrowerActor, 'RETURN');
 			const retRes = await returnLoanItemHandler({
 				params: { id: loanCreated.loan.items[0].id },
-				request: new Request(`http://localhost/api/v1/loan-items/${loanCreated.loan.items[0].id}/return`, {
-					method: 'POST',
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ returnCondition: 'NORMAL', evidenceId: retEvId })
-				}),
+				request: new Request(
+					`http://localhost/api/v1/loan-items/${loanCreated.loan.items[0].id}/return`,
+					{
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ returnCondition: 'NORMAL', evidenceId: retEvId })
+					}
+				),
 				locals: { requestId: 'req-ret-deny', user: borrowerActor, sessionId: 'sid' },
 				getClientAddress: () => '127.0.0.1'
 			} as never);
 			expect(retRes.status).toBe(200);
-			assertNoForbiddenKeysRecursive('POST /api/v1/loan-items/:id/return (BORROWER)', await retRes.json());
+			assertNoForbiddenKeysRecursive(
+				'POST /api/v1/loan-items/:id/return (BORROWER)',
+				await retRes.json()
+			);
 
 			const closeReasons = (shCurrentBody.outstandingItems ?? []).map(
 				(oi: { loanItemId: string; defaultResponsibleUserId: string }) => ({
@@ -1449,7 +1492,10 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 				getClientAddress: () => '127.0.0.1'
 			} as never);
 			expect(shCloseRes.status).toBe(200);
-			assertNoForbiddenKeysRecursive('POST /api/v1/shifts/:id/close (OFFICER)', await shCloseRes.json());
+			assertNoForbiddenKeysRecursive(
+				'POST /api/v1/shifts/:id/close (OFFICER)',
+				await shCloseRes.json()
+			);
 
 			// 4. POST /api/v1/sync & GET /api/v1/sync (termasuk bila klien nakal menyisipkan key ekstra di payload)
 			const syncEvId = await uploadWithLocation(borrowerActor, 'CHECKOUT');
@@ -1509,15 +1555,37 @@ describe('Batch C: Keamanan Sesi, Anti-Replay TOTP, Rate Limiter, & Kebocoran Da
 			const vectors: Array<{ label: string; value: string; expectedByteLen?: number }> = [
 				{ label: 'empty string (0B)', value: '', expectedByteLen: 0 },
 				{ label: 'abc (3B)', value: 'abc', expectedByteLen: 3 },
-				{ label: '55 bytes (batas akhir 1 blok sebelum spill padding)', value: 'a'.repeat(55), expectedByteLen: 55 },
-				{ label: '56 bytes (batas awal spill ke blok ke-2)', value: 'b'.repeat(56), expectedByteLen: 56 },
+				{
+					label: '55 bytes (batas akhir 1 blok sebelum spill padding)',
+					value: 'a'.repeat(55),
+					expectedByteLen: 55
+				},
+				{
+					label: '56 bytes (batas awal spill ke blok ke-2)',
+					value: 'b'.repeat(56),
+					expectedByteLen: 56
+				},
 				{ label: '63 bytes', value: 'c'.repeat(63), expectedByteLen: 63 },
 				{ label: '64 bytes (tepat 1 blok penuh)', value: 'd'.repeat(64), expectedByteLen: 64 },
 				{ label: '65 bytes (awal blok ke-2)', value: 'e'.repeat(65), expectedByteLen: 65 },
-				{ label: '119 bytes (batas akhir 2 blok sebelum spill padding)', value: 'f'.repeat(119), expectedByteLen: 119 },
-				{ label: '120 bytes (batas awal spill ke blok ke-3)', value: 'g'.repeat(120), expectedByteLen: 120 },
-				{ label: 'UTF-8 multibyte (2B, 3B, 4B surrogate pair)', value: 'Gudang Aset — Prüfungsgerät 🏢🔐📦 東京 𐍈' },
-				{ label: 'input panjang (>128 KB lintas >2000 blok)', value: 'Assetly-SHA256-LongStream!'.repeat(5042) }
+				{
+					label: '119 bytes (batas akhir 2 blok sebelum spill padding)',
+					value: 'f'.repeat(119),
+					expectedByteLen: 119
+				},
+				{
+					label: '120 bytes (batas awal spill ke blok ke-3)',
+					value: 'g'.repeat(120),
+					expectedByteLen: 120
+				},
+				{
+					label: 'UTF-8 multibyte (2B, 3B, 4B surrogate pair)',
+					value: 'Gudang Aset — Prüfungsgerät 🏢🔐📦 東京 𐍈'
+				},
+				{
+					label: 'input panjang (>128 KB lintas >2000 blok)',
+					value: 'Assetly-SHA256-LongStream!'.repeat(5042)
+				}
 			];
 
 			for (const vec of vectors) {

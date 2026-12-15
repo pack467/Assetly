@@ -319,24 +319,24 @@ export async function createLoan(
 								item.accessoryChecks && item.accessoryChecks.length > 0
 									? item.accessoryChecks
 									: asset.accessories.map((acc) => ({
-										name: acc.name,
-										quantity: acc.quantity,
-										outOk: true
-									}));
+											name: acc.name,
+											quantity: acc.quantity,
+											outOk: true
+										}));
 
 							return {
 								assetId: item.assetId,
 								checkoutEvidenceId: item.checkoutEvidenceId ?? input.evidenceId ?? null,
 								...(checksToCreate.length > 0
 									? {
-										accessoryChecks: {
-											create: checksToCreate.map((c) => ({
-												name: c.name,
-												quantity: c.quantity ?? 1,
-												outOk: c.outOk ?? true
-											}))
+											accessoryChecks: {
+												create: checksToCreate.map((c) => ({
+													name: c.name,
+													quantity: c.quantity ?? 1,
+													outOk: c.outOk ?? true
+												}))
+											}
 										}
-									}
 									: {})
 							};
 						})
@@ -534,11 +534,9 @@ export async function returnLoanItem(
 				};
 			}
 
-			throw new AppError(
-				'INVALID_STATUS_TRANSITION',
-				'Barang ini sudah dikembalikan sebelumnya.',
-				{ returnedAt: freshItem.returnedAt.toISOString() }
-			);
+			throw new AppError('INVALID_STATUS_TRANSITION', 'Barang ini sudah dikembalikan sebelumnya.', {
+				returnedAt: freshItem.returnedAt.toISOString()
+			});
 		}
 
 		if (freshItem.loan.status !== 'ACTIVE') {
@@ -985,8 +983,8 @@ export async function listLoans(
 			? {}
 			: actor.role === 'OFFICER'
 				? {
-					OR: [{ createdById: actor.id }, { borrowerId: actor.id }]
-				}
+						OR: [{ createdById: actor.id }, { borrowerId: actor.id }]
+					}
 				: { borrowerId: actor.id };
 
 	const where: Prisma.LoanWhereInput = {
@@ -995,10 +993,10 @@ export async function listLoans(
 		...(params.borrowerId && actor.role === 'ADMIN' ? { borrowerId: params.borrowerId } : {}),
 		...(params.overdueOnly
 			? {
-				status: 'ACTIVE',
-				expectedReturnAt: { lt: now },
-				items: { some: { returnedAt: null } }
-			}
+					status: 'ACTIVE',
+					expectedReturnAt: { lt: now },
+					items: { some: { returnedAt: null } }
+				}
 			: {})
 	};
 

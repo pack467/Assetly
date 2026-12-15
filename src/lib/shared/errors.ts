@@ -69,7 +69,8 @@ function mapHttpStatusToErrorCode(status: number): ErrorCode {
 }
 
 function defaultClientHttpErrorMessage(status: number): string {
-	if (status === 413) return 'Ukuran permintaan atau berkas melebihi batas maksimum yang diizinkan.';
+	if (status === 413)
+		return 'Ukuran permintaan atau berkas melebihi batas maksimum yang diizinkan.';
 	if (status === 401) return 'Sesi login tidak valid.';
 	if (status === 403) return 'Akses ditolak.';
 	if (status === 404) return 'Sumber daya tidak ditemukan.';
@@ -156,7 +157,13 @@ function isPrismaTransientConcurrencyError(err: unknown): boolean {
 	}
 	if (err && typeof err === 'object') {
 		const code = (err as { code?: unknown }).code;
-		if (code === 'P2028' || code === 'P2034' || code === '40P01' || code === '40001' || code === '55P03') {
+		if (
+			code === 'P2028' ||
+			code === 'P2034' ||
+			code === '40P01' ||
+			code === '40001' ||
+			code === '55P03'
+		) {
 			return true;
 		}
 		const name = (err as { name?: unknown }).name;

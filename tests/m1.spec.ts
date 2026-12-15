@@ -780,13 +780,9 @@ describe('M1: Master Data & Admin Web — CRUD, Impor CSV, Cetak QR, BR-16, BR-1
 
 			const badRequests = [
 				getAssetsHandler(mockGetEvent('http://localhost:3000/api/v1/assets?status=SALAH')),
-				getAssetsHandler(
-					mockGetEvent('http://localhost:3000/api/v1/assets?categoryId=bukan-uuid')
-				),
+				getAssetsHandler(mockGetEvent('http://localhost:3000/api/v1/assets?categoryId=bukan-uuid')),
 				getLoansHandler(mockGetEvent('http://localhost:3000/api/v1/loans?status=TIDAK_SAH')),
-				getLoansHandler(
-					mockGetEvent('http://localhost:3000/api/v1/loans?borrowerId=bukan-uuid')
-				),
+				getLoansHandler(mockGetEvent('http://localhost:3000/api/v1/loans?borrowerId=bukan-uuid')),
 				getShiftsHandler(mockGetEvent('http://localhost:3000/api/v1/shifts?status=INVALID')),
 				getSyncHandler(mockGetEvent('http://localhost:3000/api/v1/sync?status=NGACO')),
 				getHandoversHandler(

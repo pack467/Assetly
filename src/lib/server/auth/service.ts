@@ -3,11 +3,7 @@ import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
 import { AppError } from '$lib/shared/errors';
 import { verifyPassword } from './password';
-import {
-	assertLoginAllowed,
-	clearPairLoginFailures,
-	recordLoginFailure
-} from './rateLimit';
+import { assertLoginAllowed, clearPairLoginFailures, recordLoginFailure } from './rateLimit';
 import {
 	generateRefreshToken,
 	hashRefreshToken,
@@ -217,10 +213,7 @@ async function executeAtomicSessionRefreshRotation(params: {
 		});
 
 		if (claimed.count === 0) {
-			throw new AppError(
-				'UNAUTHENTICATED',
-				'Sesi tidak valid atau refresh token sudah digunakan.'
-			);
+			throw new AppError('UNAUTHENTICATED', 'Sesi tidak valid atau refresh token sudah digunakan.');
 		}
 
 		await writeAuditLog(tx, {
@@ -328,10 +321,7 @@ export async function refreshUserSession(params: {
 	const cachedGrace = recentCookieRefreshes.get(currentHash);
 	if (cachedGrace && cachedGrace.expiresGraceAtMs > nowMs) {
 		if (cachedGrace.deviceKey !== deviceKey) {
-			throw new AppError(
-				'UNAUTHENTICATED',
-				'Sesi tidak valid atau refresh token sudah digunakan.'
-			);
+			throw new AppError('UNAUTHENTICATED', 'Sesi tidak valid atau refresh token sudah digunakan.');
 		}
 		const stillValid = await resolveAuthenticatedSession(cachedGrace.result.accessToken);
 		if (stillValid) {

@@ -23,7 +23,8 @@ export const syncOperationItemSchema = z.object({
 		.trim()
 		.min(10, 'clientCreatedAt wajib diisi.')
 		.refine((val) => !Number.isNaN(Date.parse(val)), {
-			message: 'Waktu operasi perangkat (clientCreatedAt) harus berupa format tanggal ISO yang valid.'
+			message:
+				'Waktu operasi perangkat (clientCreatedAt) harus berupa format tanggal ISO yang valid.'
 		}),
 	payload: z.record(z.unknown())
 });

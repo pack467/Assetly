@@ -1,14 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Handle } from '@sveltejs/kit';
-import {
-	refreshSessionFromCookie,
-	resolveAuthenticatedSession
-} from '$lib/server/auth/service';
-import {
-	ACCESSTOKEN_COOKIE,
-	REFRESHTOKEN_COOKIE,
-	setAuthCookies
-} from '$lib/server/auth/tokens';
+import { refreshSessionFromCookie, resolveAuthenticatedSession } from '$lib/server/auth/service';
+import { ACCESSTOKEN_COOKIE, REFRESHTOKEN_COOKIE, setAuthCookies } from '$lib/server/auth/tokens';
 import { getCorsHeadersForOrigin } from '$lib/server/cors';
 import { getSafeClientIp } from '$lib/server/http/clientIp';
 import { logger } from '$lib/server/logger';
@@ -111,8 +104,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 			// 1) origin Capacitor yang diizinkan di CORS_ALLOWED_ORIGINS, atau
 			// 2) klien native APK / HTTP yang tidak mengirim header Origin sama sekali (bukan "Origin: null"), bukan fetch lintas-situs browser, dan memakai Content-Type: application/json (tidak dapat dikirim oleh HTML <form> CSRF).
 			const allowedSameOriginCookie = isSameOrigin && !isBrowserCrossOriginFetch;
-			const allowedCapacitorBootstrap =
-				isPublicTokenBootstrapEndpoint && corsHeaders !== null;
+			const allowedCapacitorBootstrap = isPublicTokenBootstrapEndpoint && corsHeaders !== null;
 			const allowedNativeJsonBootstrap =
 				isPublicTokenBootstrapEndpoint &&
 				!hasOriginHeader &&
