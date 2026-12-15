@@ -559,6 +559,26 @@ describe('Regresi Temuan Audit Kritis & Tinggi yang Masih Terbuka (Wajib GAGAL s
 
 		const afterLost = await prisma.asset.findUniqueOrThrow({ where: { id: asset.id } });
 		expect(afterLost.notes).toBe(originalMasterNotes);
+
+		await changeAssetSpecialStatus(adminActor, asset.id, {
+			status: 'AVAILABLE',
+			note: 'Ditemukan kembali oleh petugas kebersihan gedung'
+		});
+
+		const afterRecovered = await prisma.asset.findUniqueOrThrow({ where: { id: asset.id } });
+		expect(afterRecovered.notes).toBe(originalMasterNotes);
+
+		const latestStatusLog = await prisma.auditLog.findFirst({
+			where: {
+				entityType: 'Asset',
+				entityId: asset.id,
+				action: 'ASSET_STATUS_CHANGED'
+			},
+			orderBy: { createdAt: 'desc' }
+		});
+		expect((latestStatusLog?.after as { note?: string } | null)?.note).toBe(
+			'Ditemukan kembali oleh petugas kebersihan gedung'
+		);
 	});
 
 	it('[T-08] Pada runtime native Capacitor (isNativePlatform === true) tanpa global window.Capacitor.Plugins.Preferences, penyimpanan token TIDAK boleh jatuh diam-diam ke sessionStorage WebView', async () => {

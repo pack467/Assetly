@@ -722,7 +722,6 @@ export async function changeAssetSpecialStatus(
 			},
 			data: {
 				status: input.status,
-				notes: trimmedNote,
 				version: { increment: 1 }
 			}
 		});
