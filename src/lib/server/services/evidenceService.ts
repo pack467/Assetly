@@ -251,14 +251,37 @@ export async function getEvidenceDetail(actor: PolicyUser | null | undefined, ev
  * Handover (serah terima), maupun tutup shift (SHIFT_CLOSED).
  */
 async function verifyEvidenceNotReferencedInDb(tx: DbTx, evidenceIds: string[]): Promise<void> {
-	const [usedInLoanItem, usedInHandover, usedInShiftCloseRows] = await Promise.all([
+	const [
+		usedInLoanItem,
+		usedInHandover,
+		usedInSupportTicket,
+		usedInTicketFollowup,
+		usedInShiftCloseRows
+	] = await Promise.all([
 		tx.loanItem.findFirst({
 			where: {
-				OR: [{ checkoutEvidenceId: { in: evidenceIds } }, { returnEvidenceId: { in: evidenceIds } }]
+				OR: [
+					{ checkoutEvidenceId: { in: evidenceIds } },
+					{ returnEvidenceId: { in: evidenceIds } },
+					{ damageEvidenceId: { in: evidenceIds } }
+				]
 			},
-			select: { id: true, checkoutEvidenceId: true, returnEvidenceId: true }
+			select: {
+				id: true,
+				checkoutEvidenceId: true,
+				returnEvidenceId: true,
+				damageEvidenceId: true
+			}
 		}),
 		tx.handover.findFirst({
+			where: { evidenceId: { in: evidenceIds } },
+			select: { id: true, evidenceId: true }
+		}),
+		tx.supportTicketEvidence.findFirst({
+			where: { evidenceId: { in: evidenceIds } },
+			select: { id: true, evidenceId: true }
+		}),
+		tx.ticketFollowup.findFirst({
 			where: { evidenceId: { in: evidenceIds } },
 			select: { id: true, evidenceId: true }
 		}),
@@ -273,11 +296,20 @@ async function verifyEvidenceNotReferencedInDb(tx: DbTx, evidenceIds: string[]):
 
 	const usedInShiftClose = usedInShiftCloseRows[0] ?? null;
 
-	if (usedInLoanItem || usedInHandover || usedInShiftClose) {
+	if (
+		usedInLoanItem ||
+		usedInHandover ||
+		usedInSupportTicket ||
+		usedInTicketFollowup ||
+		usedInShiftClose
+	) {
 		const duplicateId =
 			usedInLoanItem?.checkoutEvidenceId ??
 			usedInLoanItem?.returnEvidenceId ??
+			usedInLoanItem?.damageEvidenceId ??
 			usedInHandover?.evidenceId ??
+			usedInSupportTicket?.evidenceId ??
+			usedInTicketFollowup?.evidenceId ??
 			usedInShiftClose?.evidenceId ??
 			evidenceIds[0];
 		throw new AppError(

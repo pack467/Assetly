@@ -51,6 +51,7 @@ enum EvidencePurpose {
   DAMAGE        // foto detail kerusakan
   HANDOVER      // foto serah terima
   MAINTENANCE   // foto terkait perbaikan
+  TICKET        // foto laporan / pengerjaan helpdesk
 }
 
 enum RiskLevel {
@@ -91,6 +92,58 @@ enum SyncStatus {
   REJECTED
 }
 
+enum SupportTicketType {
+  INCIDENT         // Gangguan / kerusakan
+  SERVICE_REQUEST  // Permintaan layanan IT
+}
+
+enum SupportTicketStatus {
+  NEW              // Baru masuk (belum ditugaskan / belum direspon)
+  IN_PROGRESS      // Sedang dikerjakan teknisi
+  ON_HOLD          // Menunggu user / vendor / sparepart
+  SOLVED           // Teknisi menyatakan selesai, menunggu konfirmasi pelapor
+  CLOSED           // Dikonfirmasi selesai oleh pelapor atau auto-close
+  CANCELLED        // Dibatalkan (bukan hard delete - BR-17)
+}
+
+enum SupportTicketSource {
+  WEB_PORTAL
+  MOBILE_APP
+  QUICK_QR         // Lapor cepat via scan QR ruangan/aset tanpa login penuh
+  ON_BEHALF        // Dicatat petugas IT atas nama user (telepon/WA)
+}
+
+enum TicketTaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+  SKIPPED
+}
+
+enum OutageSeverity {
+  INFO
+  DEGRADED
+  MAJOR_OUTAGE
+}
+
+enum OutageStatus {
+  ACTIVE           // Tampil di Broadcast Banner bila showBanner = true
+  RESOLVED         // Gangguan pulih, tersimpan sebagai log downtime historis
+}
+
+enum NotificationChannel {
+  IN_APP
+  TELEGRAM
+  WHATSAPP
+}
+
+enum NotificationDeliveryStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED
+}
+
 // ---------------------------------------------------------------------
 // PENGGUNA & SESI
 // ---------------------------------------------------------------------
@@ -119,6 +172,15 @@ model User {
   ticketsOpened         MaintenanceTicket[]
   auditLogs             AuditLog[]
   syncOperations        SyncOperation[]
+  supportTicketsRequested SupportTicket[]      @relation("SupportTicketRequester")
+  supportTicketsCreated   SupportTicket[]      @relation("SupportTicketCreator")
+  supportTicketsAssigned  SupportTicket[]      @relation("SupportTicketAssignee")
+  ticketTasksAssigned     TicketTask[]         @relation("TicketTaskAssignee")
+  ticketTasksCreated      TicketTask[]         @relation("TicketTaskCreator")
+  ticketFollowupsAuthored TicketFollowup[]
+  outagesCreated          OutageAnnouncement[] @relation("OutageCreatedBy")
+  outagesResolved         OutageAnnouncement[] @relation("OutageResolvedBy")
+  notificationDeliveries  NotificationDelivery[]
 }
 
 model Session {
@@ -143,15 +205,17 @@ model Session {
 // ---------------------------------------------------------------------
 
 model Location {
-  id        String  @id @default(uuid())
-  name      String  @unique
-  latitude  Float?
-  longitude Float?
-  radiusM   Int     @default(100)
-  isActive  Boolean @default(true)
+  id               String  @id @default(uuid())
+  name             String  @unique
+  latitude         Float?
+  longitude        Float?
+  radiusM          Int     @default(100)
+  isActive         Boolean @default(true)
+  quickReportToken String? @unique
 
-  assets    Asset[]
-  evidences Evidence[]
+  assets         Asset[]
+  evidences      Evidence[]
+  supportTickets SupportTicket[]
 }
 
 model Category {
@@ -187,9 +251,10 @@ model Asset {
 
   category     Category            @relation(fields: [categoryId], references: [id])
   homeLocation Location?           @relation(fields: [homeLocationId], references: [id])
-  accessories  AccessoryTemplate[]
-  loanItems    LoanItem[]
-  tickets      MaintenanceTicket[]
+  accessories    AccessoryTemplate[]
+  loanItems      LoanItem[]
+  tickets        MaintenanceTicket[]
+  supportTickets SupportTicket[]
 
   // Catatan SQL Migration: memiliki partial unique index `asset_serial_number_ci_unique` pada LOWER(BTRIM("serialNumber")) WHERE "serialNumber" IS NOT NULL AND BTRIM("serialNumber") <> ''
   @@index([status])
@@ -241,12 +306,19 @@ model Evidence {
   riskLevel   RiskLevel @default(NORMAL)
   riskReasons Json?     // daftar alasan, mis. ["MOCK_LOCATION","CLOCK_SKEW"]
 
+  // Retensi foto fisik (BR-18): baris metadata tetap disimpan, berkas JPEG dihapus setelah lewat masa retensi
+  purgedAt    DateTime?
+  purgeReason String?
+
   user     User      @relation(fields: [userId], references: [id])
   location Location? @relation(fields: [locationId], references: [id])
 
-  loanItemsCheckout LoanItem[] @relation("LoanItemCheckout")
-  loanItemsReturn   LoanItem[] @relation("LoanItemReturn")
-  handovers         Handover[]
+  loanItemsCheckout     LoanItem[]              @relation("LoanItemCheckout")
+  loanItemsReturn       LoanItem[]              @relation("LoanItemReturn")
+  loanItemsDamage       LoanItem[]              @relation("LoanItemDamage")
+  handovers             Handover[]
+  ticketFollowups       TicketFollowup[]
+  supportTicketEvidence SupportTicketEvidence?
 
   @@index([userId, receivedAtServer])
   @@index([riskLevel])
@@ -287,6 +359,7 @@ model LoanItem {
   assetId            String
   checkoutEvidenceId String?
   returnEvidenceId   String?
+  damageEvidenceId   String?
   returnedAt         DateTime?      // NULL = barang masih keluar
   returnCondition    ItemCondition?
   damageNote         String?
@@ -295,6 +368,7 @@ model LoanItem {
   asset            Asset               @relation(fields: [assetId], references: [id])
   checkoutEvidence Evidence?           @relation("LoanItemCheckout", fields: [checkoutEvidenceId], references: [id])
   returnEvidence   Evidence?           @relation("LoanItemReturn", fields: [returnEvidenceId], references: [id])
+  damageEvidence   Evidence?           @relation("LoanItemDamage", fields: [damageEvidenceId], references: [id])
   accessoryChecks  AccessoryCheck[]
   shiftItems       ShiftItem[]
   tickets          MaintenanceTicket[]
@@ -396,9 +470,10 @@ model MaintenanceTicket {
   result           String?
   outcome          MaintenanceOutcome?
 
-  asset          Asset     @relation(fields: [assetId], references: [id])
-  openedBy       User      @relation(fields: [openedById], references: [id])
-  sourceLoanItem LoanItem? @relation(fields: [sourceLoanItemId], references: [id])
+  asset          Asset          @relation(fields: [assetId], references: [id])
+  openedBy       User           @relation(fields: [openedById], references: [id])
+  sourceLoanItem LoanItem?      @relation(fields: [sourceLoanItemId], references: [id])
+  supportTicket  SupportTicket?
 
   @@index([assetId])
   @@index([status])
@@ -447,4 +522,185 @@ model SyncOperation {
   user User @relation(fields: [userId], references: [id])
 
   @@index([userId, status])
+}
+
+// ---------------------------------------------------------------------
+// HELPDESK TICKETING ALA GLPI, GANGGUAN MASSAL, NOTIFIKASI & JOB (M5 + 2A)
+// ---------------------------------------------------------------------
+
+model TicketCategory {
+  id                 String            @id @default(uuid())
+  name               String            @unique
+  defaultType        SupportTicketType @default(INCIDENT)
+  responseSlaMinutes Int               @default(60)  // Target respon pertama (mis. 60 menit)
+  resolveSlaMinutes  Int               @default(480) // Target selesai (mis. 8 jam)
+  isActive           Boolean           @default(true)
+  createdAt          DateTime          @default(now())
+
+  tickets SupportTicket[]
+}
+
+model SupportTicket {
+  id          String              @id @default(uuid())
+  code        String              @unique // mis. TKT-202612-0001
+  type        SupportTicketType   @default(INCIDENT)
+  status      SupportTicketStatus @default(NEW)
+  source      SupportTicketSource @default(MOBILE_APP)
+  priority    Int                 @default(2) // 1 Urgent/Tinggi, 2 Normal, 3 Rendah
+  categoryId  String
+  title       String
+  description String
+
+  requesterId          String?
+  guestReporterName    String?
+  guestReporterNik     String?
+  guestReporterContact String?
+
+  createdById  String?
+  assignedToId String?
+
+  assetId             String?
+  locationId          String?
+  maintenanceTicketId String? @unique
+
+  firstRespondDueAt   DateTime
+  firstRespondedAt    DateTime?
+  resolveDueAt        DateTime
+  solvedAt            DateTime?
+  solutionSummary     String?
+  closedAt            DateTime?
+  satisfactionRating  Int?
+  satisfactionComment String?
+  reopenCount         Int       @default(0)
+  clientOpId          String?   @unique
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  category          TicketCategory          @relation(fields: [categoryId], references: [id])
+  requester         User?                   @relation("SupportTicketRequester", fields: [requesterId], references: [id])
+  createdBy         User?                   @relation("SupportTicketCreator", fields: [createdById], references: [id])
+  assignedTo        User?                   @relation("SupportTicketAssignee", fields: [assignedToId], references: [id])
+  asset             Asset?                  @relation(fields: [assetId], references: [id])
+  location          Location?               @relation(fields: [locationId], references: [id])
+  maintenanceTicket MaintenanceTicket?      @relation(fields: [maintenanceTicketId], references: [id])
+  tasks             TicketTask[]
+  followups         TicketFollowup[]
+  evidences         SupportTicketEvidence[]
+
+  @@index([status, priority, resolveDueAt])
+  @@index([requesterId, status])
+  @@index([assignedToId, status])
+  @@index([assetId])
+  @@index([locationId])
+}
+
+model TicketTask {
+  id           String           @id @default(uuid())
+  ticketId     String
+  title        String
+  description  String?
+  status       TicketTaskStatus @default(TODO)
+  assigneeId   String?
+  spentMinutes Int              @default(0)
+  sortOrder    Int              @default(0)
+  completedAt  DateTime?
+  createdById  String
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  ticket    SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  assignee  User?         @relation("TicketTaskAssignee", fields: [assigneeId], references: [id])
+  createdBy User          @relation("TicketTaskCreator", fields: [createdById], references: [id])
+
+  @@index([ticketId, sortOrder])
+  @@index([assigneeId, status])
+}
+
+model TicketFollowup {
+  id         String   @id @default(uuid())
+  ticketId   String
+  authorId   String?
+  authorName String
+  body       String
+  isPrivate  Boolean  @default(false)
+  evidenceId String?
+  createdAt  DateTime @default(now())
+
+  ticket   SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  author   User?         @relation(fields: [authorId], references: [id])
+  evidence Evidence?     @relation(fields: [evidenceId], references: [id])
+
+  @@index([ticketId, createdAt])
+}
+
+model SupportTicketEvidence {
+  id         String   @id @default(uuid())
+  ticketId   String
+  evidenceId String   @unique
+  caption    String?
+  createdAt  DateTime @default(now())
+
+  ticket   SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  evidence Evidence      @relation(fields: [evidenceId], references: [id])
+
+  @@index([ticketId])
+}
+
+model OutageAnnouncement {
+  id              String         @id @default(uuid())
+  title           String
+  message         String
+  serviceName     String
+  vendorName      String?
+  severity        OutageSeverity @default(MAJOR_OUTAGE)
+  status          OutageStatus   @default(ACTIVE)
+  showBanner      Boolean        @default(true)
+  startedAt       DateTime       @default(now())
+  estimatedUpAt   DateTime?
+  resolvedAt      DateTime?
+  downtimeMinutes Int?
+  rootCauseNote   String?
+  createdById     String
+  resolvedById    String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  createdBy  User  @relation("OutageCreatedBy", fields: [createdById], references: [id])
+  resolvedBy User? @relation("OutageResolvedBy", fields: [resolvedById], references: [id])
+
+  @@index([status, showBanner, startedAt])
+}
+
+model NotificationDelivery {
+  id              String                     @id @default(uuid())
+  dedupeKey       String                     @unique
+  eventType       String
+  channel         NotificationChannel
+  recipientUserId String?
+  destination     String?
+  subject         String?
+  body            String
+  status          NotificationDeliveryStatus @default(PENDING)
+  errorMessage    String?
+  attempts        Int                        @default(0)
+  sentAt          DateTime?
+  createdAt       DateTime                   @default(now())
+
+  recipientUser User? @relation(fields: [recipientUserId], references: [id])
+
+  @@index([recipientUserId, createdAt])
+  @@index([status, createdAt])
+}
+
+model ScheduledJobRun {
+  id         String    @id @default(uuid())
+  jobName    String
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  ok         Boolean   @default(true)
+  summary    Json?
+  errorText  String?
+
+  @@index([jobName, startedAt])
 }

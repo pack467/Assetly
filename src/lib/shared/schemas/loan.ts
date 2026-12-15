@@ -5,7 +5,8 @@ export const evidencePurposeSchema = z.enum([
 	'RETURN',
 	'DAMAGE',
 	'HANDOVER',
-	'MAINTENANCE'
+	'MAINTENANCE',
+	'TICKET'
 ]);
 
 export const MAX_EVIDENCE_BASE64_CHARS = 7_100_000;

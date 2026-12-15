@@ -1,8 +1,9 @@
 import type { DbTx } from '$lib/server/audit';
 
-export type GlobalGuardName = 'user_last_admin_guard' | 'asset_code_seq';
+export type GlobalGuardName =
+	'user_last_admin_guard' | 'asset_code_seq' | 'ticket_code_seq' | 'job_runner_guard';
 
-type LockNamespace = 'sync_op' | 'guard' | 'user' | 'shift_user' | 'loan' | 'evidence';
+type LockNamespace = 'sync_op' | 'guard' | 'user' | 'shift_user' | 'loan' | 'ticket' | 'evidence';
 type TrackedNamespace = LockNamespace | 'asset_row';
 
 const LOCK_LEVEL_BY_NAMESPACE: Record<TrackedNamespace, number> = {
@@ -11,6 +12,7 @@ const LOCK_LEVEL_BY_NAMESPACE: Record<TrackedNamespace, number> = {
 	user: 2,
 	shift_user: 3,
 	loan: 3,
+	ticket: 3,
 	evidence: 4,
 	asset_row: 5
 };
@@ -21,6 +23,7 @@ const NAMESPACE_TIEBREAKER: Record<TrackedNamespace, number> = {
 	user: 2,
 	shift_user: 30,
 	loan: 31,
+	ticket: 32,
 	evidence: 40,
 	asset_row: 50
 };
@@ -150,6 +153,11 @@ export async function lockShiftForUser(tx: DbTx, userId: string): Promise<void> 
 /** L3b: Kunci mutasi siklus hidup satu Loan (handover, return, approve, reject, declared LOST). */
 export async function lockLoan(tx: DbTx, loanId: string): Promise<void> {
 	await acquireAdvisoryXactLock(tx, 'loan', loanId.trim());
+}
+
+/** L3c: Kunci mutasi siklus hidup satu tiket (MaintenanceTicket / SupportTicket) sebelum menyentuh Evidence (L4) atau Asset (L5). */
+export async function lockTicket(tx: DbTx, ticketId: string): Promise<void> {
+	await acquireAdvisoryXactLock(tx, 'ticket', ticketId.trim());
 }
 
 /** L4: Kunci satu atau beberapa foto bukti (Evidence) dalam urutan kanonis evidenceId ASC. */

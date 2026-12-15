@@ -23,6 +23,19 @@ export type PolicyAction =
 	| 'shift:read_all'
 	| 'ticket:create'
 	| 'ticket:manage'
+	| 'maintenance:create'
+	| 'maintenance:manage'
+	| 'maintenance:read'
+	| 'handover:document'
+	| 'helpdesk:category_manage'
+	| 'helpdesk:create'
+	| 'helpdesk:read'
+	| 'helpdesk:work'
+	| 'helpdesk:confirm_close'
+	| 'outage:read_banner'
+	| 'outage:manage'
+	| 'job:trigger'
+	| 'notification:manage'
 	| 'asset:set_terminal_status'
 	| 'risk:read'
 	| 'audit:read'
@@ -36,6 +49,7 @@ export interface PolicyResource {
 	giverId?: string;
 	receiverId?: string;
 	userId?: string;
+	requesterId?: string | null;
 	handledByOfficer?: boolean;
 }
 
@@ -127,13 +141,72 @@ export function can(
 		case 'shift:read_all':
 			return role === 'ADMIN';
 
-		// Membuat tiket perbaikan: ADMIN dan OFFICER (melapor)
+		// Membuat tiket perbaikan fisik barang: ADMIN dan OFFICER (melapor)
+		// (`ticket:create` dipertahankan utuh; `maintenance:create` ditambahkan sebagai alias setara untuk M5/2A)
 		case 'ticket:create':
+		case 'maintenance:create':
+		case 'maintenance:read':
 			return role === 'ADMIN' || role === 'OFFICER';
 
-		// Mengubah status tiket, menetapkan hasil: Hanya ADMIN
+		// Mengubah status tiket perbaikan fisik, memulai/menyelesaikan & menetapkan hasil: Hanya ADMIN
+		// (`ticket:manage` dipertahankan utuh; `maintenance:manage` ditambahkan sebagai alias setara)
 		case 'ticket:manage':
+		case 'maintenance:manage':
 			return role === 'ADMIN';
+
+		// Unduh PDF Berita Acara Serah Terima (Bagian 11.2 & 13)
+		case 'handover:document':
+			if (role === 'ADMIN') return true;
+			if (role === 'OFFICER') {
+				if (!resource) return true;
+				return (
+					resource.handledByOfficer === true ||
+					resource.giverId === user.id ||
+					resource.receiverId === user.id ||
+					resource.createdById === user.id ||
+					resource.borrowerId === user.id
+				);
+			}
+			if (role === 'BORROWER') {
+				return (
+					resource?.giverId === user.id ||
+					resource?.receiverId === user.id ||
+					resource?.borrowerId === user.id
+				);
+			}
+			return false;
+
+		// Helpdesk Ticketing & Gangguan Massal (Tahap 2A)
+		case 'helpdesk:category_manage':
+		case 'outage:manage':
+		case 'job:trigger':
+		case 'notification:manage':
+			return role === 'ADMIN';
+
+		case 'helpdesk:create':
+			if (role === 'ADMIN' || role === 'OFFICER') return true;
+			if (role === 'BORROWER') {
+				return !resource?.requesterId || resource.requesterId === user.id;
+			}
+			return false;
+
+		case 'helpdesk:read':
+			if (role === 'ADMIN' || role === 'OFFICER') return true;
+			if (role === 'BORROWER') {
+				if (!resource) return true;
+				return Boolean(resource.requesterId && resource.requesterId === user.id);
+			}
+			return false;
+
+		case 'helpdesk:work':
+			return role === 'ADMIN' || role === 'OFFICER';
+
+		case 'helpdesk:confirm_close':
+			if (role === 'ADMIN') return true;
+			return Boolean(resource?.requesterId && resource.requesterId === user.id);
+
+		case 'outage:read_banner':
+			return role === 'ADMIN' || role === 'OFFICER' || role === 'BORROWER';
 
 		// Menetapkan status LOST / RETIRED: Hanya ADMIN (BR-11)
 		case 'asset:set_terminal_status':
