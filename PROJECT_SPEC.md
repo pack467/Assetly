@@ -45,11 +45,12 @@
 
 ### 2.1 Fase fitur
 
-| Fase             | Isi                                                                                                                                                                                                                                                                                                                                          |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Fase 1 (MVP)** | Login + role, master data (barang, kategori, lokasi, user), impor CSV, cetak QR, scan pinjam/kembali dengan foto bertanda lokasi dan waktu, pencegahan pinjam ganda, pencarian manual, serah terima, tutup shift, log aktivitas, antrean offline + sinkronisasi, dashboard dasar, penilaian risiko dasar (mock location, selisih jam, jarak) |
-| **Fase 1.5**     | Pinjam banyak barang (keranjang), checklist kelengkapan, persetujuan peminjaman, tiket perbaikan dan perawatan, halaman tinjau risiko, berita acara PDF, notifikasi dan eskalasi keterlambatan, laporan dan ekspor                                                                                                                           |
-| **Fase 2**       | Stock opname (mode audit), reservasi tanggal, paket seminar, QR lokasi, pembatasan perangkat (Play Integrity), statistik lanjutan                                                                                                                                                                                                            |
+| Fase                              | Isi                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Fase 1 (MVP)**                  | Login + role, master data (barang, kategori, lokasi, user), impor CSV, cetak QR, scan pinjam/kembali dengan foto bertanda lokasi dan waktu, pencegahan pinjam ganda, pencarian manual, serah terima, tutup shift, log aktivitas, antrean offline + sinkronisasi, dashboard dasar, penilaian risiko dasar (mock location, selisih jam, jarak)                                                                                                                   |
+| **Fase 1.5**                      | Pinjam banyak barang (keranjang), checklist kelengkapan, persetujuan peminjaman, tiket perbaikan dan perawatan, halaman tinjau risiko, berita acara PDF, notifikasi dan eskalasi keterlambatan, laporan dan ekspor                                                                                                                                                                                                                                             |
+| **Fase 2**                        | Stock opname (mode audit), reservasi tanggal, paket seminar, QR lokasi, pembatasan perangkat (Play Integrity), statistik lanjutan                                                                                                                                                                                                                                                                                                                              |
+| **Fase 2+ (Ekspansi IT Support)** | Helpdesk & IT Task ala GLPI, _consumables_/sparepart, alokasi tetap karyawan & BAST PDF, matriks akses akun (_IT clearance_), spek CMDB & garansi, brankas terenkripsi BitLocker/BIOS, RMA & Surat Jalan Satpam, lisensi & kontrak expired, _Preventive Maintenance_, multi-PT/cabang, rekonsiliasi Finance & _disposal_, IPAM ringan, KB, notifikasi WA/Telegram, laporan KPI bulanan, & auto-backup — rincian lengkap di `docs/FITUR_TAMBAHAN_IT_SUPPORT.md` |
 
 ### 2.2 Di luar cakupan (sengaja tidak dikerjakan)
 
@@ -1203,7 +1204,8 @@ Tarik kode → build → jalankan migrasi (`prisma migrate deploy`) → restart 
 │  ├─ ASSUMPTIONS.md
 │  ├─ DEVIATIONS.md
 │  ├─ DEPLOY.md
-│  └─ SOP_PENGGUNA.md
+│  ├─ SOP_PENGGUNA.md
+│  └─ FITUR_TAMBAHAN_IT_SUPPORT.md
 ├─ .env.example
 └─ capacitor.config.ts
 ```
@@ -1264,9 +1266,9 @@ Kerjakan berurutan. Tiap milestone selesai bila **semua** kriteria penerimaan te
 - **Pilot:** 10 sampai 20 barang, 3 sampai 5 petugas, sekitar dua minggu. Kumpulkan masalah nyata sebelum peluncuran penuh.
 - **Penerimaan:** restore backup berhasil di lingkungan terpisah; tidak ada temuan keamanan tingkat tinggi yang terbuka; umpan balik pilot tercatat.
 
-### Setelah pilot (Fase 2)
+### Setelah pilot (Fase 2 & Ekspansi Operasional IT Support)
 
-Stock opname, reservasi tanggal, paket seminar, QR lokasi, Play Integrity, peminjaman langsung antar orang, statistik lanjutan. Prioritaskan berdasarkan temuan pilot, bukan asumsi awal.
+Stock opname, reservasi tanggal, paket seminar, QR lokasi, Play Integrity, peminjaman langsung antar orang, statistik lanjutan, serta seluruh modul ekspansi Helpdesk (ala GLPI) & Operasional IT Support Perusahaan Indonesia yang dirinci secara lengkap pada `docs/FITUR_TAMBAHAN_IT_SUPPORT.md` (Tahap 2A s.d. 2D). Prioritaskan berdasarkan temuan pilot dan kebutuhan paling mendesak di lapangan.
 
 ---
 
