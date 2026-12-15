@@ -944,6 +944,13 @@
 						</div>
 					</div>
 				{/if}
+
+				<a
+					href={`/m/tickets?assetId=${encodeURIComponent(scanData.asset.id)}&assetCode=${encodeURIComponent(scanData.asset.code)}&assetName=${encodeURIComponent(scanData.asset.name)}${scanData.asset.homeLocation?.id ? `&locationId=${encodeURIComponent(scanData.asset.homeLocation.id)}` : ''}&new=1`}
+					class="flex w-full items-center justify-center rounded-xl border border-slate-300 bg-slate-50 px-4 py-3 text-center text-xs font-extrabold text-slate-800 active:bg-slate-100"
+				>
+					LAPOR KENDALA / KERUSAKAN BARANG INI KE IT →
+				</a>
 			{/if}
 		</div>
 

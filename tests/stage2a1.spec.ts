@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { prisma } from '../src/lib/server/db';
 import { hashPassword } from '../src/lib/server/auth/password';
@@ -430,6 +432,7 @@ describe('Tahap 2A-1: Helpdesk Ala GLPI (SupportTicket, Kategori & SLA, Sub-Task
 			const { ticket: linkedMaint } = await createMaintenanceTicket(officerActor, {
 				assetId: ticketAsset.id,
 				kind: 'REPAIR',
+				priority: 2,
 				problem: 'Roller penarik kertas tray 2 aus perlu diganti'
 			});
 
@@ -916,6 +919,67 @@ describe('Tahap 2A-1: Helpdesk Ala GLPI (SupportTicket, Kategori & SLA, Sub-Task
 			});
 			expect(autoCloseAudit).not.toBeNull();
 			expect(sentUrls.length).toBeGreaterThanOrEqual(2);
+		});
+	});
+
+	describe('5. Opsi Direktori Log on Behalf / Assignee & Kepatuhan Layar SPA Helpdesk (/admin/helpdesk & /m/tickets)', () => {
+		it('menyertakan opsi staffUsers & requesterUsers pada GET /api/v1/ticket-categories hanya bagi OFFICER/ADMIN (disembunyikan dari BORROWER) serta memastikan layar /admin/helpdesk dan SPA murni /m/tickets tersedia tanpa +page.server.ts atau bare fetch()', async () => {
+			const catUrl = new URL('http://itam.internal/api/v1/ticket-categories?onlyActive=true');
+
+			const resBorrower = await ticketCategoriesGetHandler({
+				url: catUrl,
+				request: new Request(catUrl.toString()),
+				locals: { requestId: 'req-tc-bor5', user: makeLocalsUser(borrowerA), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resBorrower.status).toBe(200);
+			const borJson = await resBorrower.json();
+			expect(borJson.staffUsers).toBeUndefined();
+			expect(borJson.requesterUsers).toBeUndefined();
+
+			const resOfficer = await ticketCategoriesGetHandler({
+				url: catUrl,
+				request: new Request(catUrl.toString()),
+				locals: { requestId: 'req-tc-off5', user: makeLocalsUser(officerActor), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resOfficer.status).toBe(200);
+			const offJson = await resOfficer.json();
+			expect(Array.isArray(offJson.staffUsers)).toBe(true);
+			expect(offJson.staffUsers.some((u: { id: string }) => u.id === officerActor.id)).toBe(true);
+			expect(
+				offJson.staffUsers.every(
+					(u: { role: string }) => u.role === 'ADMIN' || u.role === 'OFFICER'
+				)
+			).toBe(true);
+			expect(Array.isArray(offJson.requesterUsers)).toBe(true);
+			expect(offJson.requesterUsers.some((u: { id: string }) => u.id === borrowerA.id)).toBe(true);
+
+			const rootDir = process.cwd();
+			const requiredPages = [
+				'src/routes/admin/helpdesk/+page.svelte',
+				'src/routes/admin/helpdesk/[id]/+page.svelte',
+				'src/routes/m/tickets/+page.svelte',
+				'src/routes/m/tickets/[id]/+page.svelte'
+			];
+			for (const rel of requiredPages) {
+				expect(fs.existsSync(path.join(rootDir, rel))).toBe(true);
+			}
+
+			// Pastikan /m/tickets dan /m/tickets/[id] tetap 100% SPA murni lewat mobileApi
+			expect(fs.existsSync(path.join(rootDir, 'src/routes/m/tickets/+page.server.ts'))).toBe(false);
+			expect(fs.existsSync(path.join(rootDir, 'src/routes/m/tickets/[id]/+page.server.ts'))).toBe(
+				false
+			);
+
+			for (const mobileRel of [
+				'src/routes/m/tickets/+page.svelte',
+				'src/routes/m/tickets/[id]/+page.svelte'
+			]) {
+				const content = fs.readFileSync(path.join(rootDir, mobileRel), 'utf8');
+				expect(content).toContain('mobileApi');
+				expect(/(?<![.\w])fetch\s*\(/.test(content)).toBe(false);
+			}
 		});
 	});
 });

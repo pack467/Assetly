@@ -83,6 +83,7 @@
 
 	const navItems = [
 		{ href: '/admin', label: 'Dashboard' },
+		{ href: '/admin/helpdesk', label: 'Helpdesk' },
 		{ href: '/admin/loans', label: 'Peminjaman' },
 		{ href: '/admin/maintenance', label: 'Perbaikan' },
 		{ href: '/admin/shifts', label: 'Laporan Shift' },

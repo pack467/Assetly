@@ -112,7 +112,7 @@
 		</a>
 	</div>
 
-	<!-- STATUS SINKRONISASI & PINTASAN SERAH TERIMA / SHIFT (Bagian 8.1) -->
+	<!-- STATUS SINKRONISASI & PINTASAN SERAH TERIMA / SHIFT / HELPDESK (Bagian 8.1 & 2A-1) -->
 	<div class="grid grid-cols-2 gap-3">
 		<a
 			href="/m/handovers"
@@ -127,6 +127,16 @@
 		>
 			<div class="text-xs font-semibold text-slate-500">Petugas</div>
 			<div class="mt-0.5 text-sm font-bold text-slate-900">Buka / Tutup Shift →</div>
+		</a>
+		<a
+			href="/m/tickets"
+			class="col-span-2 flex items-center justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs active:bg-slate-50"
+		>
+			<div>
+				<div class="text-xs font-semibold text-slate-500">Helpdesk & Layanan IT</div>
+				<div class="mt-0.5 text-sm font-bold text-slate-900">Lapor Kendala / Pantau Tiket IT →</div>
+			</div>
+			<span class="rounded-full bg-slate-900 px-3 py-1 text-xs font-bold text-white"> Buka </span>
 		</a>
 	</div>
 

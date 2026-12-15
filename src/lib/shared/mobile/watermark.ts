@@ -1,5 +1,11 @@
 export type WatermarkActionLabel =
-	'PINJAM' | 'KEMBALI' | 'DETAIL KERUSAKAN' | 'SERAH TERIMA' | 'TIKET';
+	| 'PINJAM'
+	| 'KEMBALI'
+	| 'DETAIL KERUSAKAN'
+	| 'SERAH TERIMA'
+	| 'TIKET'
+	| 'TIKET HELPDESK'
+	| 'TINDAK LANJUT TIKET';
 
 export interface WatermarkMetadata {
 	actionLabel: WatermarkActionLabel;

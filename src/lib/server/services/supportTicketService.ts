@@ -226,7 +226,28 @@ export async function listTicketCategories(
 		orderBy: [{ isActive: 'desc' }, { name: 'asc' }]
 	});
 
-	return { items };
+	if (!can(actor, 'helpdesk:work')) {
+		return { items };
+	}
+
+	const [staffUsers, requesterUsers] = await Promise.all([
+		prisma.user.findMany({
+			where: {
+				isActive: true,
+				role: { in: ['ADMIN', 'OFFICER'] }
+			},
+			select: { id: true, name: true, role: true },
+			orderBy: [{ role: 'asc' }, { name: 'asc' }]
+		}),
+		prisma.user.findMany({
+			where: { isActive: true },
+			select: { id: true, name: true, email: true, role: true },
+			orderBy: { name: 'asc' },
+			take: 5000
+		})
+	]);
+
+	return { items, staffUsers, requesterUsers };
 }
 
 export async function createTicketCategory(
