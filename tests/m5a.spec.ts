@@ -1,19 +1,39 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../src/lib/server/db';
 import { can, type PolicyUser } from '../src/lib/server/policy';
 import { hashPassword } from '../src/lib/server/auth/password';
+import { loginUser } from '../src/lib/server/auth/service';
 import { createAsset } from '../src/lib/server/services/assetService';
 import { createLoan, returnLoanItem } from '../src/lib/server/services/loanService';
+import { deletePrivateEvidenceFile } from '../src/lib/server/storage';
+import { POST as evidencePostHandler } from '../src/routes/api/v1/evidence/+server';
+import { POST as syncPostHandler } from '../src/routes/api/v1/sync/+server';
+import { createMobileApiClient } from '../src/lib/client/api';
+import { createMemoryTokenStorage } from '../src/lib/client/tokenStorage';
+import { createMemoryOfflineQueueStorage } from '../src/lib/client/offlineQueue';
+import { syncPendingOperations } from '../src/lib/client/syncManager';
+import {
+	addCartItem,
+	clearCart,
+	enqueueCartCheckoutOperation,
+	getCartItems,
+	setCartItemPhoto
+} from '../src/lib/client/cart';
 
 describe('M5-A: Keranjang Multi-Barang Offline, Foto Kerusakan (S-03), Pembatalan Pinjaman, & Tiket Perbaikan', () => {
 	let adminActor: PolicyUser;
 	let officerActor: PolicyUser;
 	let borrowerA: PolicyUser;
+	let borrowerAEmail = '';
 	let borrowerB: PolicyUser;
 	let normalCategoryId = '';
 	let approvalCategoryId = '';
 	let locationId = '';
+	const plainPassword = 'M5aPass!2026';
+	const createdEvidenceKeys: string[] = [];
 
 	async function mintEvidence(
 		userId: string,
@@ -40,7 +60,7 @@ describe('M5-A: Keranjang Multi-Barang Offline, Foto Kerusakan (S-03), Pembatala
 	beforeAll(async () => {
 		await prisma.$connect();
 		const suffix = randomUUID().slice(0, 8);
-		const pwdHash = await hashPassword('M5aPass!2026');
+		const pwdHash = await hashPassword(plainPassword);
 
 		const [admin, officer, borA, borB] = await Promise.all([
 			prisma.user.create({
@@ -84,6 +104,7 @@ describe('M5-A: Keranjang Multi-Barang Offline, Foto Kerusakan (S-03), Pembatala
 		adminActor = { id: admin.id, role: 'ADMIN', isActive: true };
 		officerActor = { id: officer.id, role: 'OFFICER', isActive: true };
 		borrowerA = { id: borA.id, role: 'BORROWER', isActive: true };
+		borrowerAEmail = borA.email;
 		borrowerB = { id: borB.id, role: 'BORROWER', isActive: true };
 
 		const [catNormal, catApproval, loc] = await Promise.all([
@@ -117,6 +138,9 @@ describe('M5-A: Keranjang Multi-Barang Offline, Foto Kerusakan (S-03), Pembatala
 	});
 
 	afterAll(async () => {
+		for (const key of createdEvidenceKeys) {
+			await deletePrivateEvidenceFile(key);
+		}
 		await prisma.$disconnect();
 	});
 
@@ -232,6 +256,213 @@ describe('M5-A: Keranjang Multi-Barang Offline, Foto Kerusakan (S-03), Pembatala
 				evidenceId: returnEv2.id
 			});
 			expect(approvalCategoryId).toBeTruthy();
+		});
+	});
+
+	describe('3. S-11 + /m/cart: Keranjang Multi-Barang Offline dengan Foto Bukti Unik per Item', () => {
+		it('mengelola keranjang, mengunggah foto CHECKOUT terpisah untuk tiap barang, dan ACCEPTED di POST /api/v1/sync tanpa DUPLICATE_OPERATION', async () => {
+			clearCart();
+
+			const [{ asset: itemA }, { asset: itemB }] = await Promise.all([
+				createAsset(adminActor, {
+					name: 'Laptop Keranjang A',
+					categoryId: normalCategoryId,
+					homeLocationId: locationId,
+					accessories: [{ name: 'Charger USB-C', quantity: 1 }]
+				}),
+				createAsset(adminActor, {
+					name: 'Proyektor Keranjang B',
+					categoryId: normalCategoryId,
+					homeLocationId: locationId,
+					accessories: [{ name: 'Kabel HDMI', quantity: 1 }]
+				})
+			]);
+
+			const added1 = addCartItem({
+				assetId: itemA.id,
+				code: itemA.code,
+				name: itemA.name,
+				requiresApproval: false,
+				accessories: [{ name: 'Charger USB-C', quantity: 1 }]
+			});
+			expect(added1.added).toBe(true);
+
+			// Menolak barang duplikat di keranjang yang sama
+			const dup = addCartItem({
+				assetId: itemA.id,
+				code: itemA.code,
+				name: itemA.name,
+				requiresApproval: false,
+				accessories: []
+			});
+			expect(dup.added).toBe(false);
+
+			const added2 = addCartItem({
+				assetId: itemB.id,
+				code: itemB.code,
+				name: itemB.name,
+				requiresApproval: false,
+				accessories: [{ name: 'Kabel HDMI', quantity: 1 }]
+			});
+			expect(added2.added).toBe(true);
+			expect(getCartItems()).toHaveLength(2);
+
+			const queueStorage = createMemoryOfflineQueueStorage();
+
+			// Menolak checkout keranjang bila salah satu barang belum difoto
+			await expect(
+				enqueueCartCheckoutOperation(
+					{
+						userId: borrowerA.id,
+						purpose: 'Seminar Multi Barang',
+						purposeNote: 'Aula Utama',
+						expectedReturnAt: new Date(Date.now() + 86400_000).toISOString(),
+						gpsAvailable: true,
+						latitude: -6.2,
+						longitude: 106.8166,
+						accuracyM: 9,
+						isMockLocation: false,
+						locationId
+					},
+					queueStorage
+				)
+			).rejects.toThrow(/foto/i);
+
+			const validJpegBase64A = `data:image/jpeg;base64,${Buffer.from([
+				0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9
+			]).toString('base64')}`;
+			const validJpegBase64B = `data:image/jpeg;base64,${Buffer.from([
+				0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x02, 0xff, 0xd9
+			]).toString('base64')}`;
+
+			setCartItemPhoto(itemA.id, {
+				imageBase64: validJpegBase64A,
+				takenAtDevice: new Date().toISOString()
+			});
+			setCartItemPhoto(itemB.id, {
+				imageBase64: validJpegBase64B,
+				takenAtDevice: new Date().toISOString()
+			});
+
+			const queued = await enqueueCartCheckoutOperation(
+				{
+					userId: borrowerA.id,
+					purpose: 'Seminar Multi Barang',
+					purposeNote: 'Aula Utama',
+					expectedReturnAt: new Date(Date.now() + 86400_000).toISOString(),
+					gpsAvailable: true,
+					latitude: -6.2,
+					longitude: 106.8166,
+					accuracyM: 9,
+					isMockLocation: false,
+					locationId
+				},
+				queueStorage
+			);
+
+			expect(getCartItems()).toHaveLength(0);
+
+			const loginRes = await loginUser({
+				email: borrowerAEmail,
+				password: plainPassword,
+				ip: '127.0.0.1'
+			});
+			const tokenStorage = createMemoryTokenStorage({
+				accessToken: loginRes.accessToken,
+				refreshToken: loginRes.refreshToken
+			});
+
+			let evidenceUploadCalls = 0;
+			const localUser = {
+				id: borrowerA.id,
+				name: 'Borrower A',
+				email: borrowerAEmail,
+				role: 'BORROWER' as const,
+				isActive: true
+			};
+
+			const mockFetch: typeof fetch = async (input, init) => {
+				const urlObj = new URL(String(input));
+				const req = new Request(urlObj.toString(), {
+					method: init?.method ?? 'POST',
+					headers: init?.headers,
+					body: init?.body as BodyInit
+				});
+
+				if (urlObj.pathname === '/api/v1/evidence') {
+					evidenceUploadCalls += 1;
+					const res = await evidencePostHandler({
+						url: urlObj,
+						request: req,
+						locals: {
+							requestId: `req-ev-${evidenceUploadCalls}`,
+							user: localUser,
+							sessionId: loginRes.sessionId
+						},
+						getClientAddress: () => '127.0.0.1'
+					} as never);
+					if (res.status === 201) {
+						const cloned = await res.clone().json();
+						if (cloned?.evidence?.imageKey) {
+							createdEvidenceKeys.push(cloned.evidence.imageKey);
+						}
+					}
+					return res;
+				}
+
+				if (urlObj.pathname === '/api/v1/sync') {
+					return syncPostHandler({
+						url: urlObj,
+						request: req,
+						locals: { requestId: 'req-sync-cart', user: localUser, sessionId: loginRes.sessionId },
+						getClientAddress: () => '127.0.0.1'
+					} as never);
+				}
+
+				return new Response('{}', { status: 404 });
+			};
+
+			const apiClient = createMobileApiClient({
+				baseUrl: 'http://itam.internal',
+				storage: tokenStorage,
+				fetchFn: mockFetch
+			});
+
+			const syncOutcome = await syncPendingOperations({
+				apiClient,
+				storage: queueStorage,
+				userId: borrowerA.id,
+				force: true
+			});
+
+			expect(evidenceUploadCalls).toBe(2);
+			expect(syncOutcome.accepted).toBe(1);
+			expect(syncOutcome.rejected).toBe(0);
+			expect(syncOutcome.conflicts).toBe(0);
+
+			const syncedEntry = await queueStorage.getById(queued.clientOpId);
+			expect(syncedEntry?.syncState).toBe('ACCEPTED');
+			expect(syncedEntry?.pendingEvidences?.every((ev) => ev.imageBase64 === '')).toBe(true);
+
+			const createdLoan = await prisma.loan.findUniqueOrThrow({
+				where: { clientOpId: queued.clientOpId },
+				include: { items: true }
+			});
+			expect(createdLoan.status).toBe('ACTIVE');
+			expect(createdLoan.items).toHaveLength(2);
+			expect(createdLoan.items[0].checkoutEvidenceId).toBeTruthy();
+			expect(createdLoan.items[1].checkoutEvidenceId).toBeTruthy();
+			expect(createdLoan.items[0].checkoutEvidenceId).not.toBe(
+				createdLoan.items[1].checkoutEvidenceId
+			);
+
+			// Verifikasi kepatuhan SPA Capacitor (/m/cart tanpa +page.server.ts dan bebas direct fetch)
+			const cartPagePath = resolve(process.cwd(), 'src/routes/m/cart/+page.svelte');
+			const cartServerPagePath = resolve(process.cwd(), 'src/routes/m/cart/+page.server.ts');
+			expect(existsSync(cartPagePath)).toBe(true);
+			expect(existsSync(cartServerPagePath)).toBe(false);
+			const cartPageSrc = readFileSync(cartPagePath, 'utf8');
+			expect(cartPageSrc).not.toMatch(/(?<![.\w])fetch\s*\(/);
 		});
 	});
 });

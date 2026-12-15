@@ -2,6 +2,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { mobileApi } from '$lib/client/api';
+	import { getCartItems, subscribeCart } from '$lib/client/cart';
 	import {
 		findCachedAssetByCodeOrQrAsync,
 		getCachedAssetsList,
@@ -28,6 +29,8 @@
 
 	let quickAssets = $state<QuickAsset[]>([]);
 	let loadingAssets = $state(true);
+	let cartCount = $state(0);
+	let unsubscribeCart: (() => void) | null = null;
 
 	async function loadQuickAssets() {
 		loadingAssets = true;
@@ -174,20 +177,36 @@
 	}
 
 	onMount(() => {
+		cartCount = getCartItems().length;
+		unsubscribeCart = subscribeCart(() => {
+			cartCount = getCartItems().length;
+		});
 		loadQuickAssets();
 	});
 
 	onDestroy(() => {
 		stopQrCamera();
+		if (unsubscribeCart) {
+			unsubscribeCart();
+			unsubscribeCart = null;
+		}
 	});
 </script>
 
 <div class="space-y-5">
-	<div>
-		<h1 class="text-xl font-bold text-slate-900">Scan QR atau Cari Kode Barang</h1>
-		<p class="mt-1 text-xs text-slate-600">
-			Arahkan kamera ke stiker QR barang, atau ketik kode barang bila label QR rusak (BR-24).
-		</p>
+	<div class="flex items-start justify-between gap-2">
+		<div>
+			<h1 class="text-xl font-bold text-slate-900">Scan QR atau Cari Kode Barang</h1>
+			<p class="mt-1 text-xs text-slate-600">
+				Arahkan kamera ke stiker QR barang, atau ketik kode barang bila label QR rusak (BR-24).
+			</p>
+		</div>
+		<a
+			href="/m/cart"
+			class="shrink-0 rounded-xl border border-slate-900 bg-white px-3 py-2 text-xs font-extrabold text-slate-900"
+		>
+			Keranjang {cartCount > 0 ? `(${cartCount})` : ''} →
+		</a>
 	</div>
 
 	{#if errorMsg}

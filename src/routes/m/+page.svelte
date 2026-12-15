@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { mobileApi } from '$lib/client/api';
+	import { getCartItems, subscribeCart } from '$lib/client/cart';
 	import {
 		computeOfflineQueueSummary,
 		subscribeOfflineQueue,
@@ -40,6 +41,8 @@
 		totalCount: 0
 	});
 	let unsubscribeQueue: (() => void) | null = null;
+	let cartCount = $state(0);
+	let unsubscribeCart: (() => void) | null = null;
 
 	async function refreshQueueSummary() {
 		queueSummary = await computeOfflineQueueSummary();
@@ -62,6 +65,10 @@
 	}
 
 	onMount(() => {
+		cartCount = getCartItems().length;
+		unsubscribeCart = subscribeCart(() => {
+			cartCount = getCartItems().length;
+		});
 		unsubscribeQueue = subscribeOfflineQueue(() => {
 			refreshQueueSummary();
 		});
@@ -73,6 +80,10 @@
 		if (unsubscribeQueue) {
 			unsubscribeQueue();
 			unsubscribeQueue = null;
+		}
+		if (unsubscribeCart) {
+			unsubscribeCart();
+			unsubscribeCart = null;
 		}
 	});
 </script>
@@ -92,6 +103,12 @@
 			class="mt-4 flex w-full items-center justify-center rounded-xl bg-white px-5 py-4 text-center text-base font-extrabold text-slate-900 shadow-xs active:bg-slate-100"
 		>
 			SCAN QR / CARI BARANG
+		</a>
+		<a
+			href="/m/cart"
+			class="mt-2.5 flex w-full items-center justify-center rounded-xl border border-slate-700 bg-slate-800 px-4 py-3 text-center text-xs font-extrabold text-white active:bg-slate-700"
+		>
+			KERANJANG PINJAM MULTI-BARANG {cartCount > 0 ? `(${cartCount})` : ''} →
 		</a>
 	</div>
 

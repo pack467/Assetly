@@ -2,6 +2,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { mobileApi } from '$lib/client/api';
+	import { addCartItem, getCartItems, subscribeCart } from '$lib/client/cart';
 	import { acquireSingleGpsPosition } from '$lib/client/geolocation';
 	import {
 		findCachedAssetByCodeOrQr,
@@ -108,6 +109,24 @@
 	>([]);
 
 	let submitting = $state(false);
+	let cartCount = $state(0);
+	let cartFeedback = $state('');
+	let unsubscribeCart: (() => void) | null = null;
+
+	function handleAddCurrentToCart() {
+		if (!scanData) return;
+		const res = addCartItem({
+			assetId: scanData.asset.id,
+			code: scanData.asset.code,
+			name: scanData.asset.name,
+			requiresApproval: Boolean(scanData.requiresApproval),
+			accessories: scanData.asset.accessories ?? []
+		});
+		cartCount = res.items.length;
+		cartFeedback = res.added
+			? `${scanData.asset.code} ditambahkan ke Keranjang (${res.items.length} barang).`
+			: (res.reason ?? `${scanData.asset.code} sudah ada di Keranjang.`);
+	}
 
 	function getDefaultTomorrowIsoLocal(): string {
 		const d = new Date(Date.now() + 24 * 3600 * 1000);
@@ -499,8 +518,9 @@
 			const latestEntry = await getOfflineQueueStorage().getById(queued.clientOpId);
 
 			if (latestEntry?.syncState === 'ACCEPTED') {
-				const loanStatus = (latestEntry.resultData?.loan as { status?: string } | undefined)
-					?.status;
+				const loanStatus =
+					(latestEntry.resultData?.status as string | undefined) ??
+					(latestEntry.resultData?.loan as { status?: string } | undefined)?.status;
 				successBanner =
 					loanStatus === 'PENDING_APPROVAL'
 						? `Permintaan peminjaman ${scanData.asset.code} berhasil dikirim dan menunggu persetujuan Admin.`
@@ -650,6 +670,10 @@
 	}
 
 	onMount(async () => {
+		cartCount = getCartItems().length;
+		unsubscribeCart = subscribeCart(() => {
+			cartCount = getCartItems().length;
+		});
 		acquireGpsOnce();
 		await loadAssetAndMeta();
 	});
@@ -657,6 +681,10 @@
 	onDestroy(() => {
 		stopCameraStream();
 		stopDamageCameraStream();
+		if (unsubscribeCart) {
+			unsubscribeCart();
+			unsubscribeCart = null;
+		}
 	});
 </script>
 
@@ -814,6 +842,31 @@
 					>
 						PINJAM BARANG INI
 					</button>
+					<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+						<button
+							type="button"
+							onclick={handleAddCurrentToCart}
+							class="w-full rounded-xl border border-slate-900 bg-white px-4 py-3 text-xs font-extrabold text-slate-900 active:bg-slate-50"
+						>
+							+ TAMBAH KE KERANJANG MULTI-BARANG
+						</button>
+						{#if cartCount > 0}
+							<a
+								href="/m/cart"
+								class="flex w-full items-center justify-center rounded-xl bg-emerald-700 px-4 py-3 text-xs font-extrabold text-white active:bg-emerald-800"
+							>
+								BUKA KERANJANG ({cartCount} BARANG) →
+							</a>
+						{/if}
+					</div>
+					{#if cartFeedback}
+						<div
+							class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-900"
+						>
+							{cartFeedback}
+							<a href="/m/cart" class="ml-1 font-extrabold underline">Lihat Keranjang →</a>
+						</div>
+					{/if}
 				{:else if scanData.allowedActions.includes('RETURN') && scanData.activeLoanItem}
 					<div class="rounded-xl bg-blue-50 p-3 text-xs text-blue-900">
 						Barang ini tercatat sedang dipinjam oleh

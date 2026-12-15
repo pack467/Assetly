@@ -38,7 +38,8 @@ const SESSION_CACHE_KEYS = [
 	'itam_handovers_cache',
 	'itam_shift_state_cache',
 	'itam_offline_asset_list_v1',
-	'itam_offline_asset_scan_map_v1'
+	'itam_offline_asset_scan_map_v1',
+	'itam_borrow_cart_v1'
 ] as const;
 
 /**
