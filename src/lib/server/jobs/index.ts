@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import type { z } from 'zod';
 import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
 import { prisma } from '$lib/server/db';
-import { lockEvidences, lockGlobalGuard } from '$lib/server/locks';
+import { lockEvidences, lockGlobalGuard, lockTicket } from '$lib/server/locks';
 import { logger } from '$lib/server/logger';
 import { dispatchNotification, type DispatchNotificationOptions } from '$lib/server/notify';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
@@ -40,6 +40,15 @@ export interface EvidenceRetentionSummary {
 	cutoffIso: string;
 	evaluatedCount: number;
 	purgedCount: number;
+}
+
+export interface TicketSlaAndAutoCloseSummary {
+	autoCloseDays: number;
+	evaluatedActiveTickets: number;
+	slaWarningsNew: number;
+	slaBreachesNew: number;
+	deduplicated: number;
+	autoClosedCount: number;
 }
 
 async function recordJobRun<TSummary extends Record<string, unknown>>(params: {
@@ -467,6 +476,223 @@ export async function runEvidenceRetentionJob(
 	}
 }
 
+/**
+ * Job 4 (Tiap 15 Menit — Tahap 2A-1): Pemantauan SLA Tiket Helpdesk & Auto-Close Tiket SOLVED.
+ * 1. Mengirim peringatan idempoten ke Telegram & WhatsApp Grup IT saat sisa SLA respon/selesai <= 15 menit
+ *    atau baru melewati batas Overdue (1x per ambang lewat dedupeKey).
+ * 2. Menutup otomatis (SOLVED -> CLOSED) tiket yang sudah diselesaikan teknisi melebihi TICKET_AUTO_CLOSE_DAYS
+ *    (default 3 hari) tanpa sanggahan pelapor + menulis AuditLog (SUPPORT_TICKET_AUTO_CLOSED).
+ */
+export async function runTicketSlaAndAutoCloseJob(
+	options: {
+		now?: Date;
+		autoCloseDays?: number;
+		ticketIdsFilter?: string[];
+		actorId?: string | null;
+		notifyOptions?: DispatchNotificationOptions;
+	} = {}
+): Promise<{ ok: boolean; runId: string; summary: TicketSlaAndAutoCloseSummary }> {
+	const startedAt = new Date();
+	const now = options.now ?? startedAt;
+	const rawEnvDays = parseInt(
+		process.env.TICKET_AUTO_CLOSE_DAYS ?? env.TICKET_AUTO_CLOSE_DAYS ?? '3',
+		10
+	);
+	const autoCloseDays = Math.max(
+		1,
+		options.autoCloseDays ?? (Number.isFinite(rawEnvDays) && rawEnvDays > 0 ? rawEnvDays : 3)
+	);
+	const autoCloseCutoff = new Date(now.getTime() - autoCloseDays * DAY_MS);
+
+	const summary: TicketSlaAndAutoCloseSummary = {
+		autoCloseDays,
+		evaluatedActiveTickets: 0,
+		slaWarningsNew: 0,
+		slaBreachesNew: 0,
+		deduplicated: 0,
+		autoClosedCount: 0
+	};
+
+	try {
+		const filterClause =
+			options.ticketIdsFilter && options.ticketIdsFilter.length > 0
+				? { id: { in: options.ticketIdsFilter } }
+				: {};
+
+		// 1. Evaluasi peringatan (< 15 menit) dan pelanggaran (Overdue) SLA pada tiket aktif
+		const activeTickets = await prisma.supportTicket.findMany({
+			where: {
+				...filterClause,
+				status: { in: ['NEW', 'IN_PROGRESS', 'ON_HOLD'] }
+			},
+			include: {
+				category: { select: { name: true } },
+				requester: { select: { name: true } }
+			}
+		});
+
+		summary.evaluatedActiveTickets = activeTickets.length;
+
+		for (const t of activeTickets) {
+			const reporterLabel = t.requester?.name ?? t.guestReporterName ?? 'Pelapor';
+
+			// (a) SLA Respon Pertama (hanya selama firstRespondedAt masih null)
+			if (t.firstRespondedAt === null) {
+				const respondRemMs = t.firstRespondDueAt.getTime() - now.getTime();
+				if (respondRemMs < 0) {
+					for (const ch of ['TELEGRAM', 'WHATSAPP'] as const) {
+						const res = await dispatchNotification(
+							{
+								dedupeKey: `TICKET_RESPOND_SLA_BREACH:${ch}:${t.id}`,
+								eventType: 'TICKET_SLA_BREACH',
+								channel: ch,
+								subject: `[SLA RESPON TERLEWAT] ${t.code}`,
+								body: `Tiket ${t.code} (${t.title} — ${reporterLabel}) telah melewati batas SLA respon pertama.`
+							},
+							options.notifyOptions
+						);
+						if (res.deduplicated) summary.deduplicated += 1;
+						else summary.slaBreachesNew += 1;
+					}
+				} else if (respondRemMs <= 15 * 60_000) {
+					const minsLeft = Math.max(1, Math.ceil(respondRemMs / 60_000));
+					for (const ch of ['TELEGRAM', 'WHATSAPP'] as const) {
+						const res = await dispatchNotification(
+							{
+								dedupeKey: `TICKET_RESPOND_SLA_WARN15M:${ch}:${t.id}`,
+								eventType: 'TICKET_SLA_WARNING',
+								channel: ch,
+								subject: `[SLA RESPON <15M] ${t.code}`,
+								body: `Tiket ${t.code} (${t.title} — ${reporterLabel}) perlu direspon dalam ${minsLeft} menit agar memenuhi SLA.`
+							},
+							options.notifyOptions
+						);
+						if (res.deduplicated) summary.deduplicated += 1;
+						else summary.slaWarningsNew += 1;
+					}
+				}
+			}
+
+			// (b) SLA Penyelesaian (Resolve)
+			const resolveRemMs = t.resolveDueAt.getTime() - now.getTime();
+			if (resolveRemMs < 0) {
+				for (const ch of ['TELEGRAM', 'WHATSAPP'] as const) {
+					const res = await dispatchNotification(
+						{
+							dedupeKey: `TICKET_RESOLVE_SLA_BREACH:${ch}:${t.id}`,
+							eventType: 'TICKET_SLA_BREACH',
+							channel: ch,
+							subject: `[SLA SELESAI OVERDUE] ${t.code}`,
+							body: `Tiket ${t.code} (${t.title} — ${reporterLabel}) telah melewati batas SLA penyelesaian.`
+						},
+						options.notifyOptions
+					);
+					if (res.deduplicated) summary.deduplicated += 1;
+					else summary.slaBreachesNew += 1;
+				}
+			} else if (resolveRemMs <= 15 * 60_000) {
+				const minsLeft = Math.max(1, Math.ceil(resolveRemMs / 60_000));
+				for (const ch of ['TELEGRAM', 'WHATSAPP'] as const) {
+					const res = await dispatchNotification(
+						{
+							dedupeKey: `TICKET_RESOLVE_SLA_WARN15M:${ch}:${t.id}`,
+							eventType: 'TICKET_SLA_WARNING',
+							channel: ch,
+							subject: `[SLA SELESAI <15M] ${t.code}`,
+							body: `Tiket ${t.code} (${t.title} — ${reporterLabel}) mendekati batas SLA penyelesaian (${minsLeft} menit tersisa).`
+						},
+						options.notifyOptions
+					);
+					if (res.deduplicated) summary.deduplicated += 1;
+					else summary.slaWarningsNew += 1;
+				}
+			}
+		}
+
+		// 2. Auto-Close tiket SOLVED yang sudah melewati TICKET_AUTO_CLOSE_DAYS tanpa sanggahan pelapor
+		const staleSolvedTickets = await prisma.supportTicket.findMany({
+			where: {
+				...filterClause,
+				status: 'SOLVED',
+				solvedAt: { lte: autoCloseCutoff }
+			},
+			orderBy: { id: 'asc' },
+			select: { id: true, code: true, solvedAt: true }
+		});
+
+		for (const candidate of staleSolvedTickets) {
+			const closedCount = await prisma.$transaction(async (tx) => {
+				// Urutan lock L1 (job_runner_guard) -> L3c (ticket) sesuai hierarki L0->L5
+				await lockGlobalGuard(tx, 'job_runner_guard');
+				await lockTicket(tx, candidate.id);
+
+				const claimed = await tx.supportTicket.updateMany({
+					where: {
+						id: candidate.id,
+						status: 'SOLVED',
+						solvedAt: { lte: autoCloseCutoff }
+					},
+					data: {
+						status: 'CLOSED',
+						closedAt: now
+					}
+				});
+
+				if (claimed.count > 0) {
+					await tx.ticketFollowup.create({
+						data: {
+							ticketId: candidate.id,
+							authorId: null,
+							authorName: 'Sistem Otomasi ITAM',
+							isPrivate: false,
+							body: `Tiket ditutup otomatis oleh sistem karena telah berstatus Diselesaikan Teknisi selama ${autoCloseDays} hari tanpa sanggahan pelapor.`
+						}
+					});
+
+					await writeAuditLog(tx, {
+						actorId: options.actorId ?? null,
+						action: 'SUPPORT_TICKET_AUTO_CLOSED',
+						entityType: 'SupportTicket',
+						entityId: candidate.id,
+						before: { status: 'SOLVED' },
+						after: {
+							status: 'CLOSED',
+							closedAt: now.toISOString(),
+							autoCloseDays
+						}
+					});
+				}
+
+				return claimed.count;
+			}, DEFAULT_TX_OPTIONS);
+
+			if (closedCount > 0) {
+				summary.autoClosedCount += 1;
+			}
+		}
+
+		const run = await recordJobRun({
+			jobName: 'TICKET_SLA_CHECK',
+			startedAt,
+			ok: true,
+			summary: summary as unknown as Record<string, unknown>
+		});
+
+		return { ok: true, runId: run.id, summary };
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : 'Gagal menjalankan TICKET_SLA_CHECK';
+		logger.error({ err: msg }, 'Scheduled job TICKET_SLA_CHECK failed');
+		const run = await recordJobRun({
+			jobName: 'TICKET_SLA_CHECK',
+			startedAt,
+			ok: false,
+			summary: summary as unknown as Record<string, unknown>,
+			errorText: msg
+		});
+		return { ok: false, runId: run.id, summary };
+	}
+}
+
 let schedulerStarted = false;
 
 export function isBackgroundSchedulerEnabled(): boolean {
@@ -495,6 +721,13 @@ export function ensureBackgroundSchedulerStarted(): void {
 		});
 	}, DAY_MS);
 
+	const slaQuarterHourTimer = setInterval(() => {
+		runTicketSlaAndAutoCloseJob().catch((err) => {
+			logger.error({ err }, '15-min TICKET_SLA_CHECK timer error');
+		});
+	}, 15 * 60_000);
+
+	slaQuarterHourTimer.unref?.();
 	hourlyTimer.unref?.();
 	dailyTimer.unref?.();
 }
@@ -553,6 +786,9 @@ export async function triggerScheduledJobByAdmin(
 	}
 	if (input.jobName === 'EVIDENCE_RETENTION' || input.jobName === 'ALL_M5') {
 		results.EVIDENCE_RETENTION = await runEvidenceRetentionJob({ actorId: actor.id });
+	}
+	if (input.jobName === 'TICKET_SLA_CHECK' || input.jobName === 'ALL_M5') {
+		results.TICKET_SLA_CHECK = await runTicketSlaAndAutoCloseJob({ actorId: actor.id });
 	}
 
 	await prisma.$transaction(async (tx) => {

@@ -23,6 +23,7 @@ import { POST as ticketTasksPostHandler } from '../src/routes/api/v1/support-tic
 import { PATCH as ticketTaskPatchHandler } from '../src/routes/api/v1/support-tickets/[id]/tasks/[taskId]/+server';
 import { POST as ticketFollowupsPostHandler } from '../src/routes/api/v1/support-tickets/[id]/followups/+server';
 import { stripPrivateHelpdeskDataDeep } from '../src/lib/server/dto';
+import { runTicketSlaAndAutoCloseJob } from '../src/lib/server/jobs';
 
 describe('Tahap 2A-1: Helpdesk Ala GLPI (SupportTicket, Kategori & SLA, Sub-Task, Follow-up Private Note, Rating, Log on Behalf, & Job SLA)', () => {
 	let adminActor: PolicyUser;
@@ -794,6 +795,127 @@ describe('Tahap 2A-1: Helpdesk Ala GLPI (SupportTicket, Kategori & SLA, Sub-Task
 			expect(JSON.stringify(strippedForBorrower)).not.toContain('rootCauseNote');
 			expect(strippedForBorrower.ticket.followups).toHaveLength(1);
 			expect(strippedForBorrower.ticket.extraNested.singlePrivate).toBeNull();
+		});
+	});
+
+	describe('4. Job Terjadwal Peringatan SLA & Auto-Close Tiket SOLVED (runTicketSlaAndAutoCloseJob, TICKET_AUTO_CLOSE_DAYS=3)', () => {
+		it('mengirim peringatan SLA < 15 menit & Overdue secara idempoten (1x per ambang) serta menutup otomatis tiket SOLVED yang lewat 3 hari menjadi CLOSED + AuditLog', async () => {
+			// Buat tiket baru untuk diuji ambang SLA-nya
+			const createReq = new Request('http://itam.internal/api/v1/support-tickets', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({
+					categoryId: incidentCategoryId,
+					priority: 2,
+					title: 'Koneksi VPN cabang lambat untuk uji Job SLA',
+					description: 'Ping ke server pusat > 400 ms.'
+				})
+			});
+			const resCreated = await supportTicketsPostHandler({
+				url: new URL(createReq.url),
+				request: createReq,
+				locals: { requestId: 'req-sla-c', user: makeLocalsUser(borrowerA), sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(resCreated.status).toBe(201);
+			const slaTicket = (await resCreated.json()).ticket;
+			const slaTicketId: string = slaTicket.id;
+			const respondDue = new Date(slaTicket.firstRespondDueAt);
+			const resolveDue = new Date(slaTicket.resolveDueAt);
+
+			const sentUrls: string[] = [];
+			const mockFetch: typeof fetch = async (input) => {
+				sentUrls.push(String(input));
+				return new Response(JSON.stringify({ ok: true }), { status: 200 });
+			};
+			const notifyConfig = {
+				telegramBotToken: '777:SLA_BOT_TOKEN',
+				telegramDefaultChatId: '-100777888',
+				whatsappWebhookUrl: 'https://wa.internal/sla',
+				whatsappWebhookSecret: 'sla-secret',
+				supervisorContact: '628999000111'
+			};
+
+			// 1. Saat sisa waktu SLA respon = 10 menit (< 15 menit) -> peringatan terkirim 1x, panggilan ulang terdeduplikasi
+			const tWarnRespond = new Date(respondDue.getTime() - 10 * 60_000);
+			const warnRun1 = await runTicketSlaAndAutoCloseJob({
+				now: tWarnRespond,
+				ticketIdsFilter: [slaTicketId],
+				notifyOptions: { fetchFn: mockFetch, config: notifyConfig }
+			});
+			expect(warnRun1.summary.slaWarningsNew).toBeGreaterThanOrEqual(1);
+
+			const warnRun2 = await runTicketSlaAndAutoCloseJob({
+				now: tWarnRespond,
+				ticketIdsFilter: [slaTicketId],
+				notifyOptions: { fetchFn: mockFetch, config: notifyConfig }
+			});
+			expect(warnRun2.summary.slaWarningsNew).toBe(0);
+			expect(warnRun2.summary.deduplicated).toBeGreaterThanOrEqual(1);
+
+			// 2. Saat melewati batas SLA penyelesaian (Overdue) -> alert breach terkirim 1x, panggilan ulang terdeduplikasi
+			const tBreachResolve = new Date(resolveDue.getTime() + 10 * 60_000);
+			const breachRun1 = await runTicketSlaAndAutoCloseJob({
+				now: tBreachResolve,
+				ticketIdsFilter: [slaTicketId],
+				notifyOptions: { fetchFn: mockFetch, config: notifyConfig }
+			});
+			expect(breachRun1.summary.slaBreachesNew).toBeGreaterThanOrEqual(1);
+
+			const breachRun2 = await runTicketSlaAndAutoCloseJob({
+				now: tBreachResolve,
+				ticketIdsFilter: [slaTicketId],
+				notifyOptions: { fetchFn: mockFetch, config: notifyConfig }
+			});
+			expect(breachRun2.summary.slaBreachesNew).toBe(0);
+
+			// 3. Teknisi menyelesaikan tiket (SOLVED), lalu setelah lewat TICKET_AUTO_CLOSE_DAYS=3 hari tanpa sanggahan -> otomatis CLOSED + AuditLog
+			const solvedAtTime = new Date();
+			await prisma.supportTicket.update({
+				where: { id: slaTicketId },
+				data: {
+					status: 'SOLVED',
+					firstRespondedAt: solvedAtTime,
+					solvedAt: solvedAtTime,
+					solutionSummary: 'Routing tabel BGP ISP cabang diperbaiki.'
+				}
+			});
+
+			// Baru lewat 2 hari (< 3 hari) -> BELUM ditutup otomatis
+			const tPlus2Days = new Date(solvedAtTime.getTime() + 2 * 86400_000);
+			const autoCloseEarly = await runTicketSlaAndAutoCloseJob({
+				now: tPlus2Days,
+				autoCloseDays: 3,
+				ticketIdsFilter: [slaTicketId],
+				notifyOptions: { fetchFn: mockFetch, config: notifyConfig }
+			});
+			expect(autoCloseEarly.summary.autoClosedCount).toBe(0);
+
+			// Lewat 3.1 hari (>= 3 hari) -> otomatis menjadi CLOSED + menulis AuditLog SUPPORT_TICKET_AUTO_CLOSED
+			const tPlus3Days = new Date(solvedAtTime.getTime() + 3.1 * 86400_000);
+			const autoCloseDue = await runTicketSlaAndAutoCloseJob({
+				now: tPlus3Days,
+				autoCloseDays: 3,
+				ticketIdsFilter: [slaTicketId],
+				notifyOptions: { fetchFn: mockFetch, config: notifyConfig }
+			});
+			expect(autoCloseDue.summary.autoClosedCount).toBe(1);
+
+			const closedDb = await prisma.supportTicket.findUniqueOrThrow({
+				where: { id: slaTicketId }
+			});
+			expect(closedDb.status).toBe('CLOSED');
+			expect(closedDb.closedAt).not.toBeNull();
+
+			const autoCloseAudit = await prisma.auditLog.findFirst({
+				where: {
+					entityType: 'SupportTicket',
+					entityId: slaTicketId,
+					action: 'SUPPORT_TICKET_AUTO_CLOSED'
+				}
+			});
+			expect(autoCloseAudit).not.toBeNull();
+			expect(sentUrls.length).toBeGreaterThanOrEqual(2);
 		});
 	});
 });
