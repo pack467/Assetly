@@ -315,11 +315,16 @@ async function executeSyncPendingOperations(
 					const errObj = evErrorBody?.error;
 					const errCode = errObj?.code ?? null;
 
-					// Jika error 4xx permanen (validasi foto gagal, mock location diblokir, forbidden), tandai REJECTED
+					// Jika error 4xx permanen (validasi foto gagal, mock location diblokir, forbidden), tandai REJECTED.
+					// Status 401 (sesi kedaluwarsa), 408 (timeout), 413 (batas body server/proxy sementara, K-03),
+					// 426 (butuh update aplikasi), dan 429 (rate limit) diperlakukan retryable agar foto antrean tidak mati permanen.
 					if (
 						evRes.status >= 400 &&
 						evRes.status < 500 &&
 						evRes.status !== 401 &&
+						evRes.status !== 408 &&
+						evRes.status !== 413 &&
+						evRes.status !== 426 &&
 						evRes.status !== 429
 					) {
 						rejected++;
