@@ -6,12 +6,18 @@ import { prisma } from '../src/lib/server/db';
 import { can, type PolicyUser } from '../src/lib/server/policy';
 import { hashPassword } from '../src/lib/server/auth/password';
 import { loginUser } from '../src/lib/server/auth/service';
-import { createAsset } from '../src/lib/server/services/assetService';
+import { createAsset, getAssetScanInfo } from '../src/lib/server/services/assetService';
 import { createLoan, returnLoanItem } from '../src/lib/server/services/loanService';
 import { deletePrivateEvidenceFile } from '../src/lib/server/storage';
 import { POST as evidencePostHandler } from '../src/routes/api/v1/evidence/+server';
 import { POST as syncPostHandler } from '../src/routes/api/v1/sync/+server';
 import { POST as cancelLoanPostHandler } from '../src/routes/api/v1/loans/[id]/cancel/+server';
+import {
+	GET as maintenanceListGetHandler,
+	POST as maintenanceCreatePostHandler
+} from '../src/routes/api/v1/maintenance-tickets/+server';
+import { POST as maintenanceStartPostHandler } from '../src/routes/api/v1/maintenance-tickets/[id]/start/+server';
+import { POST as maintenanceCompletePostHandler } from '../src/routes/api/v1/maintenance-tickets/[id]/complete/+server';
 import { createMobileApiClient } from '../src/lib/client/api';
 import { createMemoryTokenStorage } from '../src/lib/client/tokenStorage';
 import { createMemoryOfflineQueueStorage } from '../src/lib/client/offlineQueue';
@@ -584,6 +590,297 @@ describe('M5-A: Keranjang Multi-Barang Offline, Foto Kerusakan (S-03), Pembatala
 			expect(resCancelActive.status).toBe(422);
 			const cancelActiveJson = await resCancelActive.json();
 			expect(cancelActiveJson.error.code).toBe('INVALID_STATUS_TRANSITION');
+		});
+	});
+
+	describe('5. Tiket Perbaikan & Perawatan Berkala (MaintenanceTicket) + Info Scan IN_MAINTENANCE', () => {
+		it('menegakkan otorisasi can(), aturan BR-22 (409 saat BORROWED), transisi AssetStatus Bagian 5.3, info scan Bagian 7.5, AuditLog, dan privasi DTO', async () => {
+			const makeLocalsUser = (actor: PolicyUser) => ({
+				id: actor.id,
+				name: `User ${actor.role}`,
+				email: `${actor.id}@itam.local`,
+				role: actor.role,
+				isActive: actor.isActive !== false
+			});
+
+			const callCreateTicket = async (actor: PolicyUser, body: Record<string, unknown>) => {
+				const req = new Request('http://itam.internal/api/v1/maintenance-tickets', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify(body)
+				});
+				return maintenanceCreatePostHandler({
+					url: new URL(req.url),
+					request: req,
+					locals: {
+						requestId: `req-mt-create-${randomUUID()}`,
+						user: makeLocalsUser(actor),
+						sessionId: null
+					},
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+			};
+
+			const callStartTicket = async (
+				actor: PolicyUser,
+				ticketId: string,
+				body: Record<string, unknown>
+			) => {
+				const req = new Request(
+					`http://itam.internal/api/v1/maintenance-tickets/${ticketId}/start`,
+					{
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify(body)
+					}
+				);
+				return maintenanceStartPostHandler({
+					url: new URL(req.url),
+					request: req,
+					params: { id: ticketId },
+					locals: {
+						requestId: `req-mt-start-${randomUUID()}`,
+						user: makeLocalsUser(actor),
+						sessionId: null
+					},
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+			};
+
+			const callCompleteTicket = async (
+				actor: PolicyUser,
+				ticketId: string,
+				body: Record<string, unknown>
+			) => {
+				const req = new Request(
+					`http://itam.internal/api/v1/maintenance-tickets/${ticketId}/complete`,
+					{
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify(body)
+					}
+				);
+				return maintenanceCompletePostHandler({
+					url: new URL(req.url),
+					request: req,
+					params: { id: ticketId },
+					locals: {
+						requestId: `req-mt-complete-${randomUUID()}`,
+						user: makeLocalsUser(actor),
+						sessionId: null
+					},
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+			};
+
+			const callListTickets = async (actor: PolicyUser, query = '') => {
+				const req = new Request(`http://itam.internal/api/v1/maintenance-tickets${query}`, {
+					method: 'GET'
+				});
+				return maintenanceListGetHandler({
+					url: new URL(req.url),
+					request: req,
+					locals: {
+						requestId: `req-mt-list-${randomUUID()}`,
+						user: makeLocalsUser(actor),
+						sessionId: null
+					},
+					getClientAddress: () => '127.0.0.1'
+				} as never);
+			};
+
+			// Siapkan barang yang sedang BORROWED untuk uji BR-22
+			const { asset: repairAsset } = await createAsset(adminActor, {
+				name: 'Laptop Uji Perbaikan M5A',
+				categoryId: normalCategoryId,
+				homeLocationId: locationId
+			});
+			const checkoutEv = await mintEvidence(borrowerA.id, 'CHECKOUT');
+			const { loan } = await createLoan(borrowerA, {
+				purpose: 'Presentasi Klien',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString(),
+				items: [{ assetId: repairAsset.id, checkoutEvidenceId: checkoutEv.id }]
+			});
+			const loanItemId = loan.items[0].id;
+
+			// 1. BORROWER ditolak 403 saat membuka atau melihat daftar MaintenanceTicket
+			const resBorrowerCreate = await callCreateTicket(borrowerA, {
+				assetId: repairAsset.id,
+				kind: 'REPAIR',
+				problem: 'Engsel layar agak longgar'
+			});
+			expect(resBorrowerCreate.status).toBe(403);
+			expect((await callListTickets(borrowerA)).status).toBe(403);
+
+			// 2. OFFICER dapat membuka tiket saat barang masih BORROWED (tetap OPEN, tidak mengganggu pinjaman aktif - BR-22)
+			const resOfficerCreate = await callCreateTicket(officerActor, {
+				assetId: repairAsset.id,
+				kind: 'REPAIR',
+				priority: 1,
+				problem: 'Engsel layar retak dan kipas berisik',
+				sourceLoanItemId: loanItemId
+			});
+			expect(resOfficerCreate.status).toBe(201);
+			const createdJson = await resOfficerCreate.json();
+			const repairTicketId: string = createdJson.ticket.id;
+			expect(createdJson.ticket.status).toBe('OPEN');
+
+			// 3. Non-admin (OFFICER) ditolak 403 saat mencoba memulai (start) atau menyelesaikan (complete) tiket
+			const resOfficerStart = await callStartTicket(officerActor, repairTicketId, {
+				handler: 'INTERNAL'
+			});
+			expect(resOfficerStart.status).toBe(403);
+
+			// 4. BR-22: ADMIN mencoba memulai pengerjaan saat barang masih BORROWED -> wajib ditolak 409
+			const resStartWhileBorrowed = await callStartTicket(adminActor, repairTicketId, {
+				handler: 'VENDOR',
+				vendorName: 'PT Servis Resmi Nusantara'
+			});
+			expect(resStartWhileBorrowed.status).toBe(409);
+			expect((await resStartWhileBorrowed.json()).error.code).toBe('INVALID_STATUS_TRANSITION');
+
+			// 5. Barang dikembalikan dalam kondisi DAMAGED -> barulah ADMIN dapat memulai pengerjaan tiket (OPEN -> IN_PROGRESS, Asset -> IN_MAINTENANCE)
+			const returnEv = await mintEvidence(borrowerA.id, 'RETURN');
+			const damageEv = await mintEvidence(borrowerA.id, 'DAMAGE');
+			await returnLoanItem(borrowerA, loanItemId, {
+				returnCondition: 'DAMAGED',
+				evidenceId: returnEv.id,
+				damageEvidenceId: damageEv.id,
+				damageNote: 'Engsel kiri retak saat ditutup'
+			});
+
+			// Menyelesaikan tiket yang masih OPEN sebelum di-start harus ditolak
+			const resPrematureComplete = await callCompleteTicket(adminActor, repairTicketId, {
+				outcome: 'REPAIRED',
+				result: 'Belum dikerjakan'
+			});
+			expect(resPrematureComplete.status).toBe(422);
+
+			// Handler VENDOR tanpa vendorName wajib ditolak 400 VALIDATION_ERROR
+			const resVendorMissingName = await callStartTicket(adminActor, repairTicketId, {
+				handler: 'VENDOR'
+			});
+			expect(resVendorMissingName.status).toBe(400);
+
+			const expectedDoneIso = new Date(Date.now() + 3 * 86400_000).toISOString();
+			const resStartOk = await callStartTicket(adminActor, repairTicketId, {
+				handler: 'VENDOR',
+				vendorName: 'PT Servis Resmi Nusantara',
+				expectedDoneAt: expectedDoneIso
+			});
+			expect(resStartOk.status).toBe(200);
+			const startedJson = await resStartOk.json();
+			expect(startedJson.ticket.status).toBe('IN_PROGRESS');
+			expect(startedJson.ticket.vendorName).toBe('PT Servis Resmi Nusantara');
+			expect(startedJson.ticket.sentToVendorAt).toBeTruthy();
+
+			const assetDuringMaint = await prisma.asset.findUniqueOrThrow({
+				where: { id: repairAsset.id }
+			});
+			expect(assetDuringMaint.status).toBe('IN_MAINTENANCE');
+
+			// 6. Bagian 7.5: Saat Asset.status === IN_MAINTENANCE, scan QR menampilkan activeMaintenance + expectedDoneAt, tanpa tombol BORROW
+			const scanDuringMaint = await getAssetScanInfo(borrowerB, { code: repairAsset.code });
+			expect(scanDuringMaint.allowedActions).toEqual([]);
+			expect(scanDuringMaint.activeMaintenance).toMatchObject({
+				id: repairTicketId,
+				kind: 'REPAIR',
+				status: 'IN_PROGRESS',
+				handler: 'VENDOR',
+				vendorName: 'PT Servis Resmi Nusantara'
+			});
+			expect(scanDuringMaint.activeMaintenance?.expectedDoneAt).toBeTruthy();
+
+			// 7. Uji privasi DTO pada GET /api/v1/maintenance-tickets saat dipanggil oleh OFFICER
+			const resOfficerList = await callListTickets(officerActor, '?status=IN_PROGRESS');
+			expect(resOfficerList.status).toBe(200);
+			const officerListRaw = await resOfficerList.text();
+			for (const forbidden of [
+				'"qrToken"',
+				'"qrSvg"',
+				'"latitude"',
+				'"longitude"',
+				'"accuracyM"',
+				'"distanceToLocationM"',
+				'"isMockLocation"',
+				'"riskLevel"',
+				'"riskReasons"',
+				'"clockSkewSec"',
+				'"rawClockSkewSec"',
+				'"offlineDelaySec"',
+				'"imageKey"'
+			]) {
+				expect(officerListRaw).not.toContain(forbidden);
+			}
+
+			// 8. ADMIN menyelesaikan perbaikan dengan outcome = REPAIRED -> Asset kembali AVAILABLE, lastMaintenanceAt & nextMaintenanceAt diperbarui
+			const resCompleteRepaired = await callCompleteTicket(adminActor, repairTicketId, {
+				outcome: 'REPAIRED',
+				cost: 475000,
+				result: 'Penggantian engsel & pembersihan heatsink selesai, lulus uji beban'
+			});
+			expect(resCompleteRepaired.status).toBe(200);
+			const completedJson = await resCompleteRepaired.json();
+			expect(completedJson.ticket.status).toBe('DONE');
+			expect(completedJson.ticket.outcome).toBe('REPAIRED');
+			expect(Number(completedJson.ticket.cost)).toBe(475000);
+
+			const assetAfterRepaired = await prisma.asset.findUniqueOrThrow({
+				where: { id: repairAsset.id }
+			});
+			expect(assetAfterRepaired.status).toBe('AVAILABLE');
+			expect(assetAfterRepaired.lastMaintenanceAt).not.toBeNull();
+			expect(assetAfterRepaired.nextMaintenanceAt).not.toBeNull();
+
+			// 9. Alur PERIODIC dari AVAILABLE -> IN_MAINTENANCE -> RETIRED (status akhir, tidak dapat masuk perbaikan lagi)
+			const { asset: retireAsset } = await createAsset(adminActor, {
+				name: 'UPS Lama Uji Afkir M5A',
+				categoryId: normalCategoryId,
+				homeLocationId: locationId
+			});
+			const resPeriodicCreate = await callCreateTicket(adminActor, {
+				assetId: retireAsset.id,
+				kind: 'PERIODIC',
+				problem: 'Servis berkala & pengecekan sel baterai tahunan'
+			});
+			expect(resPeriodicCreate.status).toBe(201);
+			const periodicId: string = (await resPeriodicCreate.json()).ticket.id;
+
+			const resPeriodicStart = await callStartTicket(adminActor, periodicId, {
+				handler: 'INTERNAL'
+			});
+			expect(resPeriodicStart.status).toBe(200);
+
+			// Non-admin ditolak menyelesaikan tiket
+			expect(
+				(
+					await callCompleteTicket(officerActor, periodicId, {
+						outcome: 'RETIRED',
+						result: 'Sel baterai membengkak'
+					})
+				).status
+			).toBe(403);
+
+			const resPeriodicRetire = await callCompleteTicket(adminActor, periodicId, {
+				outcome: 'RETIRED',
+				cost: 0,
+				result: 'Sel baterai membengkak & mainboard korosi, tidak layak pakai'
+			});
+			expect(resPeriodicRetire.status).toBe(200);
+
+			const retiredAssetDb = await prisma.asset.findUniqueOrThrow({
+				where: { id: retireAsset.id }
+			});
+			expect(retiredAssetDb.status).toBe('RETIRED');
+
+			// AuditLog tercatat lengkap untuk OPENED, STARTED, dan COMPLETED
+			const mtAudits = await prisma.auditLog.findMany({
+				where: { entityType: 'MaintenanceTicket', entityId: repairTicketId }
+			});
+			const mtActions = mtAudits.map((a) => a.action);
+			expect(mtActions).toContain('MAINTENANCE_TICKET_OPENED');
+			expect(mtActions).toContain('MAINTENANCE_TICKET_STARTED');
+			expect(mtActions).toContain('MAINTENANCE_TICKET_COMPLETED');
 		});
 	});
 });

@@ -28,6 +28,33 @@ export const LoanStatusLabels = {
 	CANCELLED: 'Dibatalkan'
 } as const;
 
+export const MaintenanceKindLabels = {
+	REPAIR: 'Perbaikan Kerusakan',
+	PERIODIC: 'Perawatan Berkala'
+} as const;
+
+export const MaintenanceStatusLabels = {
+	OPEN: 'Menunggu Pengerjaan',
+	IN_PROGRESS: 'Sedang Diperbaiki',
+	DONE: 'Selesai'
+} as const;
+
+export const MaintenanceHandlerLabels = {
+	INTERNAL: 'Teknisi Internal',
+	VENDOR: 'Vendor Eksternal'
+} as const;
+
+export const MaintenanceOutcomeLabels = {
+	REPAIRED: 'Selesai Diperbaiki (Tersedia)',
+	RETIRED: 'Tidak Dapat Diperbaiki (Afkir)'
+} as const;
+
+export const MaintenancePriorityLabels: Record<number, string> = {
+	1: 'Tinggi',
+	2: 'Sedang',
+	3: 'Rendah'
+};
+
 export type AssetStatusKey = keyof typeof AssetStatusLabels;
 export type AdminSpecialAssetStatusKey = 'LOST' | 'RETIRED' | 'AVAILABLE';
 

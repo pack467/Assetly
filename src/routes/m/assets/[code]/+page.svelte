@@ -43,6 +43,16 @@
 		allowedActions: string[];
 		currentHolder: string | null;
 		requiresApproval: boolean;
+		activeMaintenance?: {
+			id: string;
+			kind: 'REPAIR' | 'PERIODIC';
+			status: string;
+			handler: 'INTERNAL' | 'VENDOR' | null;
+			vendorName: string | null;
+			sentToVendorAt: string | null;
+			expectedDoneAt: string | null;
+			problem: string;
+		} | null;
 		activeLoanItem: {
 			id: string;
 			loanId: string;
@@ -898,7 +908,34 @@
 								Barang ini berstatus <strong>Rusak</strong> dan menunggu tindak lanjut perbaikan Admin
 								(BR-10).
 							{:else if scanData.asset.status === 'IN_MAINTENANCE'}
-								Barang ini sedang <strong>Dalam Perbaikan</strong> dan tidak dapat dipinjam (BR-10).
+								Barang ini <strong>sedang dalam perbaikan</strong> dan tidak dapat dipinjam saat ini
+								(Bagian 7.5 & BR-10).
+								{#if scanData.activeMaintenance}
+									<div
+										class="mt-2 space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950"
+									>
+										<div>
+											<strong>Keterangan:</strong>
+											{scanData.activeMaintenance.problem}
+										</div>
+										{#if scanData.activeMaintenance.handler}
+											<div>
+												<strong>Ditangani oleh:</strong>
+												{scanData.activeMaintenance.handler === 'VENDOR'
+													? `Vendor (${scanData.activeMaintenance.vendorName || '-'})`
+													: 'Teknisi Internal'}
+											</div>
+										{/if}
+										<div>
+											<strong>Perkiraan selesai:</strong>
+											{scanData.activeMaintenance.expectedDoneAt
+												? new Date(scanData.activeMaintenance.expectedDoneAt).toLocaleString(
+														'id-ID'
+													)
+												: 'Belum ditetapkan'}
+										</div>
+									</div>
+								{/if}
 							{:else if scanData.asset.status === 'LOST'}
 								Barang ini tercatat <strong>Hilang</strong> (BR-10).
 							{:else if scanData.asset.status === 'RETIRED'}

@@ -462,6 +462,16 @@ export interface CachedAssetSummary {
 		name: string;
 	} | null;
 	accessories?: Array<{ id: string; name: string; quantity: number }>;
+	activeMaintenance?: {
+		id: string;
+		kind: string;
+		status: string;
+		handler: string | null;
+		vendorName: string | null;
+		sentToVendorAt: string | null;
+		expectedDoneAt: string | null;
+		problem: string;
+	} | null;
 	activeLoanItem?: {
 		id: string;
 		loanId: string;
@@ -502,6 +512,16 @@ export interface CachedAssetScanPayload {
 	allowedActions: string[];
 	currentHolder: string | null;
 	requiresApproval: boolean;
+	activeMaintenance?: {
+		id: string;
+		kind: string;
+		status: string;
+		handler: string | null;
+		vendorName: string | null;
+		sentToVendorAt: string | null;
+		expectedDoneAt: string | null;
+		problem: string;
+	} | null;
 	activeLoanItem: {
 		id: string;
 		loanId: string;
@@ -604,6 +624,7 @@ function buildDisplayScanPayloadFromSummary(item: CachedAssetSummary): CachedAss
 		allowedActions,
 		currentHolder: item.currentHolder ?? null,
 		requiresApproval: Boolean(item.category?.requiresApproval),
+		activeMaintenance: item.activeMaintenance ?? null,
 		activeLoanItem: item.activeLoanItem ?? null,
 		cachedAt: new Date().toISOString()
 	};

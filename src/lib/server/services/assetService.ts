@@ -149,6 +149,11 @@ export async function listAssets(
 				category: true,
 				homeLocation: true,
 				accessories: true,
+				tickets: {
+					where: { status: { in: ['IN_PROGRESS', 'OPEN'] } },
+					orderBy: [{ status: 'desc' }, { openedAt: 'desc' }],
+					take: 1
+				},
 				loanItems: {
 					where: { returnedAt: null },
 					take: 1,
@@ -170,6 +175,7 @@ export async function listAssets(
 	const items = await Promise.all(
 		assets.map(async (a) => {
 			const activeLoanItem = a.loanItems[0] ?? null;
+			const activeMaint = a.status === 'IN_MAINTENANCE' ? (a.tickets[0] ?? null) : null;
 			return {
 				id: a.id,
 				code: a.code,
@@ -188,6 +194,18 @@ export async function listAssets(
 				homeLocation: a.homeLocation,
 				accessories: a.accessories,
 				currentHolder: activeLoanItem?.loan.borrower.name ?? null,
+				activeMaintenance: activeMaint
+					? {
+							id: activeMaint.id,
+							kind: activeMaint.kind,
+							status: activeMaint.status,
+							handler: activeMaint.handler,
+							vendorName: activeMaint.vendorName,
+							sentToVendorAt: activeMaint.sentToVendorAt?.toISOString() ?? null,
+							expectedDoneAt: activeMaint.expectedDoneAt?.toISOString() ?? null,
+							problem: activeMaint.problem
+						}
+					: null,
 				activeLoanItem:
 					activeLoanItem && activeLoanItem.loan.status === 'ACTIVE'
 						? {
@@ -291,26 +309,33 @@ export async function getAssetScanInfo(
 ) {
 	assertCan(actor, 'asset:read');
 
+	const scanInclude = {
+		category: true,
+		homeLocation: true,
+		accessories: true,
+		tickets: {
+			where: { status: { in: ['IN_PROGRESS', 'OPEN'] as ('IN_PROGRESS' | 'OPEN')[] } },
+			orderBy: [{ status: 'desc' as const }, { openedAt: 'desc' as const }],
+			take: 1
+		},
+		loanItems: {
+			where: { returnedAt: null },
+			take: 1,
+			include: {
+				accessoryChecks: true,
+				loan: {
+					include: {
+						borrower: { select: { id: true, name: true, email: true } }
+					}
+				}
+			}
+		}
+	};
+
 	const asset = lookup.qrToken
 		? await prisma.asset.findUnique({
 				where: { qrToken: lookup.qrToken },
-				include: {
-					category: true,
-					homeLocation: true,
-					accessories: true,
-					loanItems: {
-						where: { returnedAt: null },
-						take: 1,
-						include: {
-							accessoryChecks: true,
-							loan: {
-								include: {
-									borrower: { select: { id: true, name: true, email: true } }
-								}
-							}
-						}
-					}
-				}
+				include: scanInclude
 			})
 		: await prisma.asset.findFirst({
 				where: {
@@ -319,23 +344,7 @@ export async function getAssetScanInfo(
 						{ serialNumber: { equals: lookup.code?.trim() ?? '', mode: 'insensitive' } }
 					]
 				},
-				include: {
-					category: true,
-					homeLocation: true,
-					accessories: true,
-					loanItems: {
-						where: { returnedAt: null },
-						take: 1,
-						include: {
-							accessoryChecks: true,
-							loan: {
-								include: {
-									borrower: { select: { id: true, name: true, email: true } }
-								}
-							}
-						}
-					}
-				}
+				include: scanInclude
 			});
 
 	if (!asset) {
@@ -343,12 +352,13 @@ export async function getAssetScanInfo(
 	}
 
 	const activeLoanItem = asset.loanItems[0] ?? null;
+	const activeMaintTicket = asset.status === 'IN_MAINTENANCE' ? (asset.tickets[0] ?? null) : null;
 	const canSeeActiveLoanItem =
 		actor.role === 'ADMIN' ||
 		actor.role === 'OFFICER' ||
 		activeLoanItem?.loan.borrowerId === actor.id;
 
-	// Format respons Bagian 11.3 PROJECT_SPEC.md
+	// Format respons Bagian 11.3 & Bagian 7.5 PROJECT_SPEC.md
 	return {
 		asset: {
 			id: asset.id,
@@ -380,6 +390,18 @@ export async function getAssetScanInfo(
 		),
 		currentHolder: activeLoanItem?.loan.borrower.name ?? null,
 		requiresApproval: asset.category.requiresApproval,
+		activeMaintenance: activeMaintTicket
+			? {
+					id: activeMaintTicket.id,
+					kind: activeMaintTicket.kind,
+					status: activeMaintTicket.status,
+					handler: activeMaintTicket.handler,
+					vendorName: activeMaintTicket.vendorName,
+					sentToVendorAt: activeMaintTicket.sentToVendorAt,
+					expectedDoneAt: activeMaintTicket.expectedDoneAt,
+					problem: activeMaintTicket.problem
+				}
+			: null,
 		activeLoanItem:
 			activeLoanItem && canSeeActiveLoanItem
 				? {

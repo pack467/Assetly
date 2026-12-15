@@ -357,3 +357,58 @@ export function mapSyncListResponseDto<T>(actor: PolicyUser | null | undefined, 
 export function mapSyncBatchResponseDto<T>(actor: PolicyUser | null | undefined, payload: T): T {
 	return stripForbiddenKeysDeep(actor, payload);
 }
+
+export function mapMaintenanceTicketRecordDto<T extends Record<string, unknown> | null | undefined>(
+	actor: PolicyUser | null | undefined,
+	ticket: T
+): T {
+	if (!ticket || typeof ticket !== 'object') {
+		return ticket;
+	}
+
+	const clone: Record<string, unknown> = { ...ticket };
+	if (clone.asset && typeof clone.asset === 'object') {
+		clone.asset = mapAssetRecordDto(actor, clone.asset as Record<string, unknown>);
+	}
+	if ('openedBy' in clone) {
+		clone.openedBy = mapParticipantSummaryDto(actor, clone.openedBy);
+	}
+	if (clone.sourceLoanItem && typeof clone.sourceLoanItem === 'object') {
+		const itemClone: Record<string, unknown> = {
+			...(clone.sourceLoanItem as Record<string, unknown>)
+		};
+		if (itemClone.returnEvidence && typeof itemClone.returnEvidence === 'object') {
+			itemClone.returnEvidence = mapEvidenceDto(
+				actor,
+				itemClone.returnEvidence as Record<string, unknown>
+			);
+		}
+		if (itemClone.damageEvidence && typeof itemClone.damageEvidence === 'object') {
+			itemClone.damageEvidence = mapEvidenceDto(
+				actor,
+				itemClone.damageEvidence as Record<string, unknown>
+			);
+		}
+		clone.sourceLoanItem = itemClone;
+	}
+
+	return stripForbiddenKeysDeep(actor, clone) as T;
+}
+
+export function mapMaintenanceTicketListResponseDto<
+	T extends { items: Array<Record<string, unknown>> }
+>(actor: PolicyUser | null | undefined, payload: T): T {
+	return {
+		...payload,
+		items: payload.items.map((item) => mapMaintenanceTicketRecordDto(actor, item))
+	};
+}
+
+export function mapMaintenanceTicketSingleResponseDto<
+	T extends { ticket: Record<string, unknown> }
+>(actor: PolicyUser | null | undefined, payload: T): T {
+	return {
+		...payload,
+		ticket: mapMaintenanceTicketRecordDto(actor, payload.ticket)
+	};
+}
