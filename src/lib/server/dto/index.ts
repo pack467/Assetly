@@ -412,3 +412,151 @@ export function mapMaintenanceTicketSingleResponseDto<
 		ticket: mapMaintenanceTicketRecordDto(actor, payload.ticket)
 	};
 }
+
+function isHelpdeskStaff(actor: PolicyUser | null | undefined): boolean {
+	return actor?.role === 'ADMIN' || actor?.role === 'OFFICER';
+}
+
+/**
+ * Penjaga deny-by-default rekursif untuk Tahap 2A-1:
+ * Memastikan tidak ada satu pun objek komentar/followup dengan `isPrivate === true`
+ * (maupun `rootCauseNote` internal pada pengumuman gangguan) yang dapat bocor ke peran non-staf (`BORROWER` / publik)
+ * di endpoint mana pun.
+ */
+export function stripPrivateHelpdeskDataDeep<T>(actor: PolicyUser | null | undefined, value: T): T {
+	if (isHelpdeskStaff(actor) || value === null || typeof value !== 'object') {
+		return value;
+	}
+	if (value instanceof Date) {
+		return value;
+	}
+	if (Array.isArray(value)) {
+		const filtered = value
+			.filter(
+				(item) =>
+					!(
+						item &&
+						typeof item === 'object' &&
+						(item as { isPrivate?: unknown }).isPrivate === true
+					)
+			)
+			.map((item) => stripPrivateHelpdeskDataDeep(actor, item));
+		return filtered as unknown as T;
+	}
+
+	const rec = value as Record<string, unknown>;
+	if (rec.isPrivate === true) {
+		return null as unknown as T;
+	}
+
+	const out: Record<string, unknown> = {};
+	for (const [k, v] of Object.entries(rec)) {
+		if (k === 'rootCauseNote') {
+			continue;
+		}
+		out[k] = stripPrivateHelpdeskDataDeep(actor, v);
+	}
+	return out as T;
+}
+
+export function mapSupportTicketRecordDto<T extends Record<string, unknown> | null | undefined>(
+	actor: PolicyUser | null | undefined,
+	ticket: T
+): T {
+	if (!ticket || typeof ticket !== 'object') {
+		return ticket;
+	}
+
+	const clone: Record<string, unknown> = { ...ticket };
+	if ('requester' in clone) {
+		clone.requester = mapParticipantSummaryDto(actor, clone.requester);
+	}
+	if ('createdBy' in clone) {
+		clone.createdBy = mapParticipantSummaryDto(actor, clone.createdBy);
+	}
+	if ('assignedTo' in clone) {
+		clone.assignedTo = mapParticipantSummaryDto(actor, clone.assignedTo);
+	}
+	if (clone.asset && typeof clone.asset === 'object') {
+		clone.asset = mapAssetRecordDto(actor, clone.asset as Record<string, unknown>);
+	}
+	if ('location' in clone) {
+		clone.location = mapNestedLocationSummaryDto(actor, clone.location);
+	}
+	if (Array.isArray(clone.tasks)) {
+		clone.tasks = clone.tasks.map((rawTask) => {
+			if (!rawTask || typeof rawTask !== 'object') return rawTask;
+			const taskClone: Record<string, unknown> = { ...(rawTask as Record<string, unknown>) };
+			if ('assignee' in taskClone) {
+				taskClone.assignee = mapParticipantSummaryDto(actor, taskClone.assignee);
+			}
+			if ('createdBy' in taskClone) {
+				taskClone.createdBy = mapParticipantSummaryDto(actor, taskClone.createdBy);
+			}
+			return taskClone;
+		});
+	}
+	if (Array.isArray(clone.followups)) {
+		const visibleFollowups = isHelpdeskStaff(actor)
+			? clone.followups
+			: clone.followups.filter(
+					(f) => !(f && typeof f === 'object' && (f as { isPrivate?: unknown }).isPrivate === true)
+				);
+		clone.followups = visibleFollowups.map((rawFollowup) => {
+			if (!rawFollowup || typeof rawFollowup !== 'object') return rawFollowup;
+			const fClone: Record<string, unknown> = { ...(rawFollowup as Record<string, unknown>) };
+			if ('author' in fClone) {
+				fClone.author = mapParticipantSummaryDto(actor, fClone.author);
+			}
+			if (fClone.evidence && typeof fClone.evidence === 'object') {
+				fClone.evidence = mapEvidenceDto(actor, fClone.evidence as Record<string, unknown>);
+			}
+			return fClone;
+		});
+	}
+	if (Array.isArray(clone.evidences)) {
+		clone.evidences = clone.evidences.map((rawAtt) => {
+			if (!rawAtt || typeof rawAtt !== 'object') return rawAtt;
+			const attClone: Record<string, unknown> = { ...(rawAtt as Record<string, unknown>) };
+			if (attClone.evidence && typeof attClone.evidence === 'object') {
+				attClone.evidence = mapEvidenceDto(actor, attClone.evidence as Record<string, unknown>);
+			}
+			return attClone;
+		});
+	}
+
+	const withoutPrivate = stripPrivateHelpdeskDataDeep(actor, clone);
+	return stripForbiddenKeysDeep(actor, withoutPrivate) as T;
+}
+
+export function mapSupportTicketListResponseDto<
+	T extends { items: Array<Record<string, unknown>> }
+>(actor: PolicyUser | null | undefined, payload: T): T {
+	const mapped = {
+		...payload,
+		items: payload.items.map((item) => mapSupportTicketRecordDto(actor, item))
+	};
+	return stripForbiddenKeysDeep(actor, stripPrivateHelpdeskDataDeep(actor, mapped));
+}
+
+export function mapSupportTicketSingleResponseDto<T extends { ticket: Record<string, unknown> }>(
+	actor: PolicyUser | null | undefined,
+	payload: T
+): T {
+	const mapped = {
+		...payload,
+		ticket: mapSupportTicketRecordDto(actor, payload.ticket)
+	};
+	return stripForbiddenKeysDeep(actor, stripPrivateHelpdeskDataDeep(actor, mapped));
+}
+
+export function mapTicketTaskResponseDto<T>(actor: PolicyUser | null | undefined, payload: T): T {
+	return stripForbiddenKeysDeep(actor, stripPrivateHelpdeskDataDeep(actor, payload));
+}
+
+export function mapTicketFollowupResponseDto<T>(
+	actor: PolicyUser | null | undefined,
+	payload: T
+): T {
+	return stripForbiddenKeysDeep(actor, stripPrivateHelpdeskDataDeep(actor, payload));
+}
