@@ -108,7 +108,7 @@ describe('M2 Tahap 2A: Bukti Foto, Penilaian Risiko, Peminjaman, Konkurensi Para
 
 	async function createTestEvidence(
 		actor: PolicyUser,
-		purpose: 'CHECKOUT' | 'RETURN' = 'CHECKOUT'
+		purpose: 'CHECKOUT' | 'RETURN' | 'DAMAGE' = 'CHECKOUT'
 	) {
 		const res = await uploadEvidence(actor, {
 			meta: {

@@ -897,7 +897,7 @@
 					<!-- BERHENTI DI SINI BILA TIDAK BOLEH DIPINJAM (BR-01, BR-10, Bagian 8.1) -->
 					<div class="rounded-xl border border-slate-300 bg-slate-100 p-4 text-sm text-slate-800">
 						<div class="font-bold text-slate-900">Barang Tidak Dapat Dipinjam Saat Ini</div>
-						<p class="mt-1 text-xs text-slate-600">
+						<div class="mt-1 text-xs text-slate-600">
 							{#if scanData.asset.status === 'BORROWED'}
 								Barang ini sedang dipinjam oleh
 								<strong>{scanData.currentHolder || 'pengguna lain'}</strong> dan hanya dapat dikembalikan
@@ -941,7 +941,7 @@
 							{:else if scanData.asset.status === 'RETIRED'}
 								Barang ini sudah <strong>Afkir (Tidak Aktif)</strong> (BR-10).
 							{/if}
-						</p>
+						</div>
 					</div>
 				{/if}
 			{/if}

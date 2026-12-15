@@ -53,7 +53,10 @@ describe('Batch B: Integritas Data, Konkurensi (Advisory Locks L0-L5), & Indeks 
 	let borrowerA: PolicyUser;
 	let borrowerB: PolicyUser;
 
-	async function mintEvidence(actor: PolicyUser, purpose: 'CHECKOUT' | 'RETURN' | 'HANDOVER') {
+	async function mintEvidence(
+		actor: PolicyUser,
+		purpose: 'CHECKOUT' | 'RETURN' | 'HANDOVER' | 'DAMAGE'
+	) {
 		const res = await uploadEvidence(actor, {
 			meta: {
 				purpose,
