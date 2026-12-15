@@ -282,7 +282,7 @@ model Evidence {
   id               String          @id @default(uuid())
   purpose          EvidencePurpose
   imageKey         String          // kunci di storage privat, tampilkan lewat signed URL
-  userId           String
+  userId           String?         // null bila foto diunggah tamu via QR Lapor Cepat (2A-2)
 
   // Waktu: simpan dua-duanya, selisihnya jadi sinyal risiko
   takenAtDevice    DateTime
@@ -310,7 +310,7 @@ model Evidence {
   purgedAt    DateTime?
   purgeReason String?
 
-  user     User      @relation(fields: [userId], references: [id])
+  user     User?     @relation(fields: [userId], references: [id])
   location Location? @relation(fields: [locationId], references: [id])
 
   loanItemsCheckout     LoanItem[]              @relation("LoanItemCheckout")

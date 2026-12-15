@@ -594,7 +594,7 @@ export async function buildReportDataset(
 		];
 		const rows = evidences.map((ev) => [
 			formatWib(ev.receivedAtServer),
-			`${ev.user.name} (${ev.user.email})`,
+			ev.user ? `${ev.user.name} (${ev.user.email})` : 'Pelapor QR Cepat (Tamu)',
 			ev.purpose,
 			RiskLevelLabels[ev.riskLevel],
 			Array.isArray(ev.riskReasons) ? (ev.riskReasons as string[]).join('; ') : '-',

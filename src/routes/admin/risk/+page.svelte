@@ -15,7 +15,7 @@
 	interface RiskEvidenceRecord {
 		id: string;
 		purpose: string;
-		user: { id: string; name: string; email: string; role: string };
+		user: { id: string; name: string; email: string; role: string } | null;
 		linkedAsset: { id: string; code: string; name: string } | null;
 		takenAtDevice: string;
 		uploadedAtDevice: string | null;
@@ -146,7 +146,7 @@
 					.bindPopup(
 						`<div style="font-size:12px;line-height:1.4">
 							<strong>${assetLabel}</strong><br/>
-							Oleh: ${escapeHtml(ev.user.name)}<br/>
+							Oleh: ${escapeHtml(ev.user?.name ?? 'Pelapor QR Cepat')}<br/>
 							Risiko: <strong>${escapeHtml(RiskLevelLabels[ev.riskLevel])}</strong> (${reasonsLabel})<br/>
 							Akurasi: ±${Math.round(ev.accuracyM ?? 0)} m · Jarak: ${ev.distanceToLocationM !== null ? `${Math.round(ev.distanceToLocationM)} m` : '-'}<br/>
 							Selisih jam: ${ev.clockSkewSec ?? 0} detik
@@ -388,7 +388,13 @@
 								{/if}
 							</div>
 							<div class="mt-1 text-xs text-slate-600">
-								Pengguna: <strong>{ev.user.name}</strong> ({ev.user.email}) · Lokasi dipilih:
+								Pengguna:
+								{#if ev.user}
+									<strong>{ev.user.name}</strong> ({ev.user.email})
+								{:else}
+									<strong>Pelapor QR Cepat (Tamu)</strong>
+								{/if}
+								· Lokasi dipilih:
 								<strong>{ev.location?.name ?? '-'}</strong>
 							</div>
 						</div>

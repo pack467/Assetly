@@ -338,7 +338,7 @@ export function validateEvidenceOwnershipAndPurpose(params: {
 	evidences: Array<{
 		id: string;
 		purpose: EvidencePurpose;
-		userId: string;
+		userId: string | null;
 		isMockLocation: boolean;
 		riskLevel?: string;
 	}>;

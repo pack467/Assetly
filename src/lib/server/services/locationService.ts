@@ -1,7 +1,8 @@
 import { prisma } from '$lib/server/db';
-import { writeAuditLog } from '$lib/server/audit';
+import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
 import { AppError } from '$lib/shared/errors';
+import { generateQrSvg, generateRandomQrToken } from './assetService';
 import type { z } from 'zod';
 import type { createLocationSchema, updateLocationSchema } from '$lib/shared/schemas/master';
 
@@ -29,7 +30,8 @@ export async function listLocations(
 			longitude: l.longitude,
 			radiusM: l.radiusM,
 			isActive: l.isActive,
-			assetCount: l._count.assets
+			assetCount: l._count.assets,
+			...(actor.role === 'ADMIN' ? { hasQuickQr: Boolean(l.quickReportToken) } : {})
 		}))
 	};
 }
@@ -118,8 +120,20 @@ export async function updateLocation(
 			action: 'LOCATION_UPDATED',
 			entityType: 'Location',
 			entityId: location.id,
-			before: existing,
-			after: location,
+			before: {
+				name: existing.name,
+				latitude: existing.latitude,
+				longitude: existing.longitude,
+				radiusM: existing.radiusM,
+				isActive: existing.isActive
+			},
+			after: {
+				name: location.name,
+				latitude: location.latitude,
+				longitude: location.longitude,
+				radiusM: location.radiusM,
+				isActive: location.isActive
+			},
 			ip: ip ?? null
 		});
 
@@ -127,4 +141,85 @@ export async function updateLocation(
 	});
 
 	return { location: updated };
+}
+
+export async function issueOrRotateLocationQuickQr(
+	actor: PolicyUser | null | undefined,
+	locationId: string,
+	options: {
+		baseOrigin: string;
+		rotate?: boolean;
+		ip?: string;
+	}
+) {
+	assertCan(actor, 'master:manage');
+	const adminActor = actor;
+
+	const existing = await prisma.location.findUnique({
+		where: { id: locationId }
+	});
+	if (!existing) {
+		throw new AppError('NOT_FOUND', 'Lokasi tidak ditemukan.');
+	}
+
+	const hadPreviousToken = Boolean(existing.quickReportToken);
+	const shouldRotateOrIssue = options.rotate !== false || !existing.quickReportToken;
+
+	let activeToken = existing.quickReportToken ?? '';
+	let rotated = false;
+
+	if (shouldRotateOrIssue) {
+		let candidate = generateRandomQrToken();
+		while (candidate === existing.quickReportToken) {
+			candidate = generateRandomQrToken();
+		}
+		activeToken = candidate;
+		rotated = hadPreviousToken;
+	}
+
+	await prisma.$transaction(async (tx) => {
+		if (shouldRotateOrIssue) {
+			await tx.location.update({
+				where: { id: locationId },
+				data: { quickReportToken: activeToken }
+			});
+		}
+
+		await writeAuditLog(tx, {
+			actorId: adminActor.id,
+			action: !shouldRotateOrIssue
+				? 'LOCATION_QUICK_QR_REPRINTED'
+				: rotated
+					? 'LOCATION_QUICK_QR_ROTATED'
+					: 'LOCATION_QUICK_QR_ISSUED',
+			entityType: 'Location',
+			entityId: existing.id,
+			before: { hadQuickQr: hadPreviousToken },
+			after: {
+				locationName: existing.name,
+				hasQuickQr: true,
+				rotated
+			},
+			ip: options.ip ?? null
+		});
+	}, DEFAULT_TX_OPTIONS);
+
+	const normalizedOrigin = (process.env.PUBLIC_BASE_URL?.trim() || options.baseOrigin).replace(
+		/\/+$/,
+		''
+	);
+	const quickReportUrl = `${normalizedOrigin}/lapor/${activeToken}`;
+	const qrSvg = await generateQrSvg(quickReportUrl);
+
+	return {
+		location: {
+			id: existing.id,
+			name: existing.name,
+			isActive: existing.isActive
+		},
+		quickReportToken: activeToken,
+		quickReportUrl,
+		qrSvg,
+		rotated
+	};
 }

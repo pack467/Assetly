@@ -18,6 +18,8 @@ const NON_ADMIN_REDACTED_EVIDENCE_FIELDS = [
 const NON_ADMIN_FORBIDDEN_KEYS_DEEP = new Set<string>([
 	'qrToken',
 	'qrSvg',
+	'quickReportToken',
+	'quickQrSvg',
 	...NON_ADMIN_REDACTED_EVIDENCE_FIELDS
 ]);
 
