@@ -16,7 +16,11 @@ import { processSyncBatch } from '../src/lib/server/services/syncService';
 import { GET as getHandoversHandler } from '../src/routes/api/v1/handovers/+server';
 import { createMobileApiClient } from '../src/lib/client/api';
 import { acquireSingleGpsPosition } from '../src/lib/client/geolocation';
-import { createMemoryTokenStorage, getTokenStorage } from '../src/lib/client/tokenStorage';
+import {
+	createDefaultTokenStorage,
+	createMemoryTokenStorage,
+	getTokenStorage
+} from '../src/lib/client/tokenStorage';
 import {
 	createMemoryOfflineQueueStorage,
 	findCachedAssetByCodeOrQr,
@@ -24,7 +28,7 @@ import {
 } from '../src/lib/client/offlineQueue';
 import { enqueueOfflineOperation, syncPendingOperations } from '../src/lib/client/syncManager';
 
-describe('Regresi Temuan Audit Kritis & Tinggi yang Masih Terbuka (Wajib GAGAL sebelum perbaikan)', () => {
+describe('Regresi Temuan Audit Kritis & Tinggi (K-02, K-03, K-04, T-01, T-02, T-05, T-06, T-08)', () => {
 	let adminActor: PolicyUser;
 	let officerA: PolicyUser;
 	let officerB: PolicyUser;
@@ -615,6 +619,42 @@ describe('Regresi Temuan Audit Kritis & Tinggi yang Masih Terbuka (Wajib GAGAL s
 
 			// Di APK native Capacitor, refresh token TIDAK boleh tersimpan di sessionStorage sementara milik WebView
 			expect(sessionStore.has('itam_mobile_tokens_v1')).toBe(false);
+
+			// Verifikasi persistensi lintas cold-restart APK melalui bridge nativePromise Preferences Capacitor 7
+			const nativePrefsStore = new Map<string, string>();
+			(
+				(globalThis as { window?: { Capacitor?: Record<string, unknown> } }).window!.Capacitor!
+			).nativePromise = async (
+				pluginName: string,
+				methodName: string,
+				options?: { key?: string; value?: string }
+			) => {
+				if (pluginName !== 'Preferences' || !options?.key) return null;
+				if (methodName === 'get') return { value: nativePrefsStore.get(options.key) ?? null };
+				if (methodName === 'set' && typeof options.value === 'string') {
+					nativePrefsStore.set(options.key, options.value);
+					return;
+				}
+				if (methodName === 'remove') {
+					nativePrefsStore.delete(options.key);
+					return;
+				}
+				return null;
+			};
+
+			const writerStorage = createDefaultTokenStorage();
+			await writerStorage.setTokens({
+				accessToken: 'persisted-access-jwt',
+				refreshToken: 'persisted-refresh-opaque'
+			});
+			expect(sessionStore.has('itam_mobile_tokens_v1')).toBe(false);
+			expect(nativePrefsStore.has('itam_mobile_tokens_v1')).toBe(true);
+
+			const coldRestartStorage = createDefaultTokenStorage();
+			expect(await coldRestartStorage.getTokens()).toEqual({
+				accessToken: 'persisted-access-jwt',
+				refreshToken: 'persisted-refresh-opaque'
+			});
 		} finally {
 			if (prevWindow === undefined) {
 				delete (globalThis as { window?: unknown }).window;

@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core';
+import { Preferences } from '@capacitor/preferences';
+
 export interface TokenPair {
 	accessToken: string;
 	refreshToken: string;
@@ -68,19 +71,60 @@ interface CapacitorPreferencesLike {
 	remove(options: { key: string }): Promise<void>;
 }
 
-function getCapacitorPreferences(): CapacitorPreferencesLike | null {
-	if (typeof window === 'undefined') return null;
-	const w = window as unknown as {
-		Capacitor?: {
-			isNativePlatform?: () => boolean;
-			Plugins?: {
-				Preferences?: CapacitorPreferencesLike;
+function isNativeCapacitorPlatform(): boolean {
+	try {
+		if (Capacitor.isNativePlatform()) return true;
+	} catch {
+		// Abaikan bila dipanggil di SSR / lingkungan tanpa window
+	}
+	if (typeof window !== 'undefined') {
+		const w = window as unknown as {
+			Capacitor?: {
+				isNativePlatform?: () => boolean;
 			};
 		};
-	};
-	if (w.Capacitor?.isNativePlatform?.() && w.Capacitor?.Plugins?.Preferences) {
-		return w.Capacitor.Plugins.Preferences;
+		return Boolean(w.Capacitor?.isNativePlatform?.());
 	}
+	return false;
+}
+
+function getCapacitorPreferences(): CapacitorPreferencesLike | null {
+	if (!isNativeCapacitorPlatform()) return null;
+
+	if (typeof window !== 'undefined') {
+		const w = window as unknown as {
+			Capacitor?: {
+				Plugins?: {
+					Preferences?: CapacitorPreferencesLike;
+				};
+				nativePromise?: <T>(
+					pluginName: string,
+					methodName: string,
+					options?: unknown
+				) => Promise<T>;
+			};
+		};
+		if (w.Capacitor?.Plugins?.Preferences) {
+			return w.Capacitor.Plugins.Preferences;
+		}
+		if (typeof w.Capacitor?.nativePromise === 'function') {
+			const invoke = w.Capacitor.nativePromise.bind(w.Capacitor);
+			return {
+				get: (options) => invoke<{ value: string | null }>('Preferences', 'get', options),
+				set: (options) => invoke<void>('Preferences', 'set', options),
+				remove: (options) => invoke<void>('Preferences', 'remove', options)
+			};
+		}
+	}
+
+	try {
+		if (Capacitor.isNativePlatform()) {
+			return Preferences;
+		}
+	} catch {
+		// Abaikan
+	}
+
 	return null;
 }
 
@@ -212,8 +256,9 @@ class DefaultTokenStorage implements TokenStorageAdapter {
 			return { ...this.memoryCache };
 		}
 
-		const capPrefs = getCapacitorPreferences();
-		if (capPrefs) {
+		if (isNativeCapacitorPlatform()) {
+			const capPrefs = getCapacitorPreferences();
+			if (!capPrefs) return null;
 			try {
 				const { value } = await capPrefs.get({ key: STORAGE_KEY });
 				const parsed = parseTokenPair(value);
@@ -246,14 +291,16 @@ class DefaultTokenStorage implements TokenStorageAdapter {
 		this.memoryCache = sanitized;
 		const serialized = JSON.stringify(sanitized);
 
-		const capPrefs = getCapacitorPreferences();
-		if (capPrefs) {
-			try {
-				await capPrefs.set({ key: STORAGE_KEY, value: serialized });
-				return;
-			} catch {
-				// fallback ke sessionStorage bila plugin gagal
+		if (isNativeCapacitorPlatform()) {
+			const capPrefs = getCapacitorPreferences();
+			if (capPrefs) {
+				try {
+					await capPrefs.set({ key: STORAGE_KEY, value: serialized });
+				} catch {
+					// Pada APK native, jangan pernah jatuh diam-diam menyimpan token di sessionStorage WebView (T-08)
+				}
 			}
+			return;
 		}
 
 		if (typeof window !== 'undefined' && window.sessionStorage) {
@@ -292,8 +339,9 @@ class DefaultTokenStorage implements TokenStorageAdapter {
 			return { ...this.profileCache };
 		}
 
-		const capPrefs = getCapacitorPreferences();
-		if (capPrefs) {
+		if (isNativeCapacitorPlatform()) {
+			const capPrefs = getCapacitorPreferences();
+			if (!capPrefs) return null;
 			try {
 				const { value } = await capPrefs.get({ key: PROFILE_STORAGE_KEY });
 				const parsed = parseDisplayProfile(value);
@@ -329,14 +377,16 @@ class DefaultTokenStorage implements TokenStorageAdapter {
 		this.profileCache = sanitized;
 		const serialized = JSON.stringify(sanitized);
 
-		const capPrefs = getCapacitorPreferences();
-		if (capPrefs) {
-			try {
-				await capPrefs.set({ key: PROFILE_STORAGE_KEY, value: serialized });
-				return;
-			} catch {
-				// fallback ke sessionStorage
+		if (isNativeCapacitorPlatform()) {
+			const capPrefs = getCapacitorPreferences();
+			if (capPrefs) {
+				try {
+					await capPrefs.set({ key: PROFILE_STORAGE_KEY, value: serialized });
+				} catch {
+					// Jangan jatuh ke sessionStorage WebView pada platform native (T-08)
+				}
 			}
+			return;
 		}
 
 		if (typeof window !== 'undefined' && window.sessionStorage) {
@@ -362,6 +412,10 @@ class DefaultTokenStorage implements TokenStorageAdapter {
 
 		clearMobileSessionStorageCaches();
 	}
+}
+
+export function createDefaultTokenStorage(): TokenStorageAdapter {
+	return new DefaultTokenStorage();
 }
 
 let activeStorageAdapter: TokenStorageAdapter = new DefaultTokenStorage();

@@ -29,10 +29,10 @@
 | Tingkat | Total | `SELESAI` | `SEBAGIAN` | `BELUM` | `TIDAK RELEVAN LAGI` |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | **KRITIS (`K`)** | **4** | 4 | 0 | 0 | 0 |
-| **TINGGI (`T`)** | **8** | 7 | 0 | 1 | 0 |
+| **TINGGI (`T`)** | **8** | 8 | 0 | 0 | 0 |
 | **SEDANG (`S`)** | **12** | 3 | 2 | 7 | 0 |
 | **RENDAH (`R`)** | **15** | 1 | 2 | 12 | 0 |
-| **JUMLAH** | **39** | **15** | **4** | **20** | **0** |
+| **JUMLAH** | **39** | **16** | **4** | **19** | **0** |
 
 ---
 
@@ -60,7 +60,7 @@
 | **T-05** | Impor CSV ukuran sedang/besar berisiko gagal timeout transaksi Prisma 5 detik & kueri berulang per baris | TINGGI | **SELESAI** | Ditambahkan `generateNextAssetCodesBatch` di `src/lib/server/services/assetService.ts:38-76` yang mengalokasikan seluruh kode `AST-XXXX` satu kali di memori di bawah `lockGlobalGuard`, serta mode `commit` `importAssetsFromCsv` (`assetService.ts:1182-1255`) kini memakai `createMany` per batch 100 baris + `CSV_IMPORT_TX_OPTIONS` (`timeout: 60_000`). Diuji lulus 350 baris CSV oleh `[T-05]`. | Sudah tuntas. |
 | **T-06** | Mengubah status khusus (`LOST`/`RETIRED`/`AVAILABLE`) menimpa `Asset.notes` permanen | TINGGI | **SELESAI** | Dihapus penimpaan `notes: trimmedNote` pada `tx.asset.updateMany` di `changeAssetSpecialStatus` (`src/lib/server/services/assetService.ts:723-727`), sehingga catatan master barang (`Asset.notes`) tetap utuh sementara alasan perubahan status terekam penuh di `AuditLog.after.note` (dan `LoanItem.damageNote` untuk kasus `BORROWED -> LOST`). Diuji lulus oleh `[T-06]`. | Sudah tuntas. |
 | **T-07** | Body JSON rusak/terpotong menghasilkan HTTP `500` + `logger.error`, bukan `400` | TINGGI | **SELESAI** | `src/lib/shared/errors.ts:216-226` menangkap `err instanceof SyntaxError` menjadi HTTP `400 VALIDATION_ERROR` (`"Format JSON tidak valid."`) sebelum cabang `500` (commit `3cf4448`). Diuji di `tests/batch-a.spec.ts:376` & `tests/batch-c.spec.ts:370`. | Sudah tuntas. |
-| **T-08** | Penyimpanan token di APK Capacitor berisiko jatuh diam-diam ke `sessionStorage` WebView | TINGGI | **BELUM** | Tidak ada `import` `@capacitor/preferences` di `src/`; `src/lib/client/tokenStorage.ts:71-85` hanya mengandalkan `window.Capacitor?.Plugins?.Preferences` dan bila tidak tersedia jatuh ke `window.sessionStorage` (`tokenStorage.ts:259-265`) yang terhapus saat APK ditutup sistem Android. **Dibuktikan gagal oleh test regresi `[T-08]` di `tests/audit-open-regressions.spec.ts`.** | Import `Preferences` secara resmi dari `@capacitor/preferences` saat `Capacitor.isNativePlatform()` bernilai `true` di `src/lib/client/tokenStorage.ts`, dan jangan simpan refresh token native ke `sessionStorage` sementara. |
+| **T-08** | Penyimpanan token di APK Capacitor berisiko jatuh diam-diam ke `sessionStorage` WebView | TINGGI | **SELESAI** | `src/lib/client/tokenStorage.ts:1-2,74-127,264-419` kini mengimpor `Capacitor` & `Preferences` dari `@capacitor/preferences` secara resmi, mendukung bridge `nativePromise` Capacitor 7, dan tidak pernah jatuh menyimpan token/profil ke `sessionStorage` WebView saat `isNativeCapacitorPlatform() === true`. Diuji lulus (termasuk simulasi *cold-restart* APK) oleh `[T-08]`. | Sudah tuntas (verifikasi akhir di perangkat fisik APK dilakukan saat build `android/` pada M6). |
 
 ---
 
