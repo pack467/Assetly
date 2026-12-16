@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="32" height="32">
+  <title>Favicon ITAM</title>
+  <defs>
+    <linearGradient id="tropical-teal" x1="0%" y1="90%" x2="100%" y2="10%">
+      <stop offset="0" stop-color="#0F766E" />
+      <stop offset="1" stop-color="#14938A" />
+    </linearGradient>
+    <path id="tag-body" d="M16 0H74A16 16 0 0 1 85.314 4.686L111.314 30.686A16 16 0 0 1 116 42V84A16 16 0 0 1 100 100H16A16 16 0 0 1 0 84V16A16 16 0 0 1 16 0Z" />
+    <g id="tag-circuit">
+      <rect x="18" y="20" width="29" height="29" rx="6.5" fill="none" stroke="currentColor" stroke-width="7" />
+      <rect x="14.5" y="67" width="20" height="20" rx="5" fill="currentColor" />
+      <path d="M27 77H30C40 77 47 70 47 60V50C47 40.6 54.6 33 64 33H83" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" />
+    </g>
+    <mask id="app-cutouts" maskUnits="userSpaceOnUse" x="-1" y="-1" width="118" height="102">
+      <use href="#tag-body" fill="#FFFFFF" />
+      <use href="#tag-circuit" color="#000000" />
+      <circle cx="83" cy="33" r="14.25" fill="#000000" />
+    </mask>
+    <g id="small-app-tag">
+      <use href="#tag-body" fill="#FFFFFF" mask="url(#app-cutouts)" />
+      <circle cx="83" cy="33" r="11.5" fill="#F59E0B" />
+    </g>
+    <path id="app-tile" fill="url(#tropical-teal)" d="M33 0H95C117 0 128 11 128 33V95C128 117 117 128 95 128H33C11 128 0 117 0 95V33C0 11 11 0 33 0Z" />
+    <g id="small-app-icon">
+      <use href="#app-tile" />
+      <use href="#small-app-tag" transform="translate(21.8 26) scale(.75)" />
+    </g>
+  </defs>
+  <use href="#small-app-icon" />
+</svg>

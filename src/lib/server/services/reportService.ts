@@ -77,7 +77,7 @@ async function encodeXlsxBuffer(params: {
 	rows: string[][];
 }): Promise<Buffer> {
 	const workbook = new ExcelJS.Workbook();
-	workbook.creator = 'Assetly ITAM';
+	workbook.creator = 'ITAM';
 	workbook.created = new Date();
 
 	const sheet = workbook.addWorksheet(params.sheetName.slice(0, 31));

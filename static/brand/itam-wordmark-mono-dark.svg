@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 424 108">
+  <title>ITAM monokrom gelap</title>
+  <defs>
+    <path id="tag-body" d="M16 0H74A16 16 0 0 1 85.314 4.686L111.314 30.686A16 16 0 0 1 116 42V84A16 16 0 0 1 100 100H16A16 16 0 0 1 0 84V16A16 16 0 0 1 16 0Z" />
+    <g id="tag-circuit">
+      <rect x="18" y="20" width="29" height="29" rx="6.5" fill="none" stroke="currentColor" stroke-width="7" />
+      <rect x="14.5" y="67" width="20" height="20" rx="5" fill="currentColor" />
+      <path d="M27 77H30C40 77 47 70 47 60V50C47 40.6 54.6 33 64 33H83" fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" />
+    </g>
+    <mask id="monochrome-cutouts" maskUnits="userSpaceOnUse" x="-1" y="-1" width="118" height="102">
+      <use href="#tag-body" fill="#FFFFFF" />
+      <use href="#tag-circuit" color="#000000" />
+      <circle cx="83" cy="33" r="11.5" fill="#000000" />
+    </mask>
+    <g id="itam-letterforms">
+      <rect width="13.5" height="100" rx="3.8" />
+      <path d="M32 0H95Q99 0 99 4V9.5Q99 13.5 95 13.5H70V96Q70 100 66 100H61Q57 100 57 96V13.5H32Q28 13.5 28 9.5V4Q28 0 32 0Z" />
+      <path transform="translate(-5 0)" fill-rule="evenodd" d="M133.9 0C131.6 0 130 1.3 129.1 3.5L89.6 94.4C88.4 97.2 90.4 100 93.2 100H99.6C101.4 100 102.7 99.1 103.4 97.4L112.1 77H156.5L165.2 97.4C165.9 99.1 167.2 100 169 100H175.5C178.3 100 180.3 97.2 179.1 94.4L139.6 3.5C138.7 1.3 137.1 0 134.8 0Z           M117.9 64L132.6 29.5Q134.3 25.2 136 29.5L150.7 64Z" />
+      <path transform="translate(-6 0)" d="M199 0H201.5C204.9 0 206.6 1.3 209 4L241 44.5L273 4C275.4 1.3 277.1 0 280.5 0H283C285.2 0 287 1.8 287 4V96C287 98.2 285.2 100 283 100H277.5C275.3 100 273.5 98.2 273.5 96V23.6L247.3 56.5C245.6 58.6 243.9 59.7 241 59.7C238.1 59.7 236.4 58.6 234.7 56.5L208.5 23.6V96C208.5 98.2 206.7 100 204.5 100H199C196.8 100 195 98.2 195 96V4C195 1.8 196.8 0 199 0Z" />
+    </g>
+    <g id="monochrome-lockup" fill="currentColor">
+      <use href="#tag-body" mask="url(#monochrome-cutouts)" />
+      <use href="#itam-letterforms" x="129.5" />
+    </g>
+  </defs>
+  <use href="#monochrome-lockup" x="6.75" y="4" color="#0F172A" />
+</svg>

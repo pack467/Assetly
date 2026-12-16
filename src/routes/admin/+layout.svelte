@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { asset } from '$app/paths';
 	import { page } from '$app/state';
 	import OutageBannerBar, { type ActiveOutageItem } from '$lib/components/OutageBannerBar.svelte';
 	import { RoleLabels } from '$lib/shared/enums';
@@ -128,8 +129,7 @@
 	<div class="flex min-h-screen items-center justify-center bg-slate-100 p-4">
 		<div class="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
 			<div class="mb-4 flex items-center gap-3">
-				<img src="/brand/assetly-mark.png" alt="Logo Assetly" class="h-10 w-10 object-contain" />
-				<img src="/brand/assetly-wordmark.png" alt="Assetly" class="h-7 w-auto object-contain" />
+				<img src={asset('/brand/itam-wordmark.svg')} alt="ITAM" class="h-10 w-auto" />
 				<span class="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700">
 					Web Admin
 				</span>
@@ -199,12 +199,7 @@
 			<div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-3">
 				<div class="flex items-center gap-6">
 					<a href="/admin" class="flex items-center gap-2.5">
-						<img src="/brand/assetly-mark.png" alt="Logo Assetly" class="h-8 w-8 object-contain" />
-						<img
-							src="/brand/assetly-wordmark.png"
-							alt="Assetly"
-							class="h-5 w-auto object-contain"
-						/>
+						<img src={asset('/brand/itam-wordmark.svg')} alt="ITAM" class="h-8 w-auto" />
 						<span
 							class="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-slate-700"
 						>

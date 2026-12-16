@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <title>Favicon ITAM 16 piksel</title>
+  <defs>
+    <linearGradient id="tropical-teal" x1="0%" y1="90%" x2="100%" y2="10%">
+      <stop offset="0" stop-color="#0F766E" />
+      <stop offset="1" stop-color="#14938A" />
+    </linearGradient>
+    <path id="app-tile" fill="url(#tropical-teal)" d="M33 0H95C117 0 128 11 128 33V95C128 117 117 128 95 128H33C11 128 0 117 0 95V33C0 11 11 0 33 0Z" />
+    <g id="micro-app-icon">
+      <use href="#app-tile" transform="scale(.125)" />
+      <path fill="#FFFFFF" d="M3.5 3h6.9q.6 0 1 .4l2.2 2.2q.4.4.4 1v4.9q0 1.5-1.5 1.5h-9Q2 13 2 11.5v-7Q2 3 3.5 3Z" />
+      <rect x="4.5" y="5.5" width="3" height="3" rx=".7" fill="none" stroke="#0F766E" />
+      <rect x="4" y="10" width="2.2" height="2.2" rx=".53" fill="#0F766E" />
+      <path d="M5 11.1h1q1.5 0 1.5-1.4V8.5q0-1.6 1.6-1.6h1.6" fill="none" stroke="#0F766E" stroke-linecap="round" />
+      <circle cx="10.85" cy="6.9" r="1.62" fill="#0F766E" />
+      <circle cx="10.85" cy="6.9" r="1.37" fill="#F59E0B" />
+    </g>
+  </defs>
+  <use href="#micro-app-icon" />
+</svg>

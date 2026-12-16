@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
+	import { asset } from '$app/paths';
 	import { page } from '$app/state';
 	import { mobileApi, onMobileUnauthorized } from '$lib/client/api';
 	import {
@@ -249,19 +250,19 @@
 	<div
 		class="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center gap-3 bg-slate-50 p-6"
 	>
-		<img src="/icon-192.png" alt="Assetly" class="h-16 w-16 rounded-2xl shadow-sm" />
-		<div class="text-base font-medium text-slate-700">Memuat Assetly...</div>
+		<img src={asset('/icon-192.png')} alt="" class="h-16 w-16 rounded-2xl shadow-sm" />
+		<div class="text-base font-medium text-slate-700">Memuat ITAM...</div>
 	</div>
 {:else if !currentUser}
 	<div class="mx-auto flex min-h-screen max-w-md flex-col justify-center bg-slate-100 p-5">
 		<div class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
 			<div class="mb-3 flex items-center gap-3.5">
-				<img src="/icon-192.png" alt="Assetly Mobile" class="h-14 w-14 rounded-2xl shadow-xs" />
+				<img src={asset('/icon-192.png')} alt="" class="h-14 w-14 rounded-2xl shadow-xs" />
 				<div>
 					<div class="text-xs font-bold uppercase tracking-wider text-slate-500">
 						Aplikasi Lapangan
 					</div>
-					<h1 class="mt-0.5 text-2xl font-bold text-slate-900">Masuk ke Assetly</h1>
+					<h1 class="mt-0.5 text-2xl font-bold text-slate-900">Masuk ke ITAM</h1>
 				</div>
 			</div>
 			<p class="mt-1 text-sm text-slate-600">
@@ -346,12 +347,7 @@
 			<div class="flex items-center justify-between gap-2">
 				<div>
 					<div class="flex items-center gap-2">
-						<img src="/brand/assetly-mark.png" alt="Logo Assetly" class="h-6 w-6 object-contain" />
-						<img
-							src="/brand/assetly-wordmark.png"
-							alt="Assetly"
-							class="h-4 w-auto object-contain"
-						/>
+						<img src={asset('/brand/itam-wordmark.svg')} alt="ITAM" class="h-6 w-auto" />
 						<span
 							class="rounded-full px-2 py-0.5 text-[11px] font-semibold {isOnline
 								? 'bg-emerald-100 text-emerald-800'

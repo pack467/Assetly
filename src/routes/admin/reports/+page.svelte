@@ -68,7 +68,7 @@
 	let triggeringJob = $state(false);
 	let testChannel = $state<'IN_APP' | 'TELEGRAM' | 'WHATSAPP'>('IN_APP');
 	let testDestination = $state('');
-	let testMessage = $state('Pesan uji notifikasi dari panel Admin Assetly ITAM');
+	let testMessage = $state('Pesan uji notifikasi dari panel Admin ITAM');
 	let sendingTest = $state(false);
 
 	let errorMsg = $state('');

@@ -25,8 +25,8 @@ function collectPdfBuffer(buildFn: (doc: PDFKit.PDFDocument) => void): Promise<B
 			margin: 45,
 			compress: false,
 			info: {
-				Creator: 'Assetly ITAM',
-				Producer: 'Assetly ITAM PDF Service'
+				Creator: 'ITAM',
+				Producer: 'ITAM PDF Service'
 			}
 		});
 

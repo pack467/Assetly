@@ -1,9 +1,10 @@
+<script lang="ts">
+	import { asset } from '$app/paths';
+</script>
+
 <main class="mx-auto flex min-h-screen max-w-3xl flex-col justify-center p-8">
 	<div class="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-		<div class="flex items-center gap-3.5">
-			<img src="/brand/assetly-mark.png" alt="Logo Assetly" class="h-12 w-12 object-contain" />
-			<img src="/brand/assetly-wordmark.png" alt="Assetly" class="h-8 w-auto object-contain" />
-		</div>
+		<img src={asset('/brand/itam-wordmark.svg')} alt="ITAM" class="h-12 w-auto" />
 		<p class="mt-3 text-sm text-slate-600">
 			Sistem Manajemen Aset IT — peminjaman, serah terima dua pihak, dan pengawasan shift. Pilih
 			antarmuka untuk melanjutkan:
