@@ -88,7 +88,7 @@ export function can(
 		case 'asset:read':
 			return role === 'ADMIN' || role === 'OFFICER' || role === 'BORROWER';
 
-		// Kelola user, kategori, lokasi, barang, impor CSV, cetak QR: Hanya ADMIN
+		// Staf aktif dapat membaca persediaan dan IPAM serta mencatat pengeluaran.
 		case 'consumable:read':
 		case 'consumable:out':
 		case 'ipam:read':

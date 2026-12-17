@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import type { Prisma } from '@prisma/client';
+import type { Prisma, ConsumableItem } from '@prisma/client';
 import { prisma } from '$lib/server/db';
-import { runInTx, writeAuditLog } from '$lib/server/audit';
+import { type DbTx, runInTx, writeAuditLog } from '$lib/server/audit';
 import { lockGlobalGuard, trackAssetRowLockInTest } from '$lib/server/locks';
 import {
 	dispatchNotification,
@@ -17,11 +17,71 @@ interface Options {
 	actorId?: string;
 	notifyOptions?: DispatchNotificationOptions;
 	assetIds?: string[];
+	itemIds?: string[];
 	adminIds?: string[];
 }
 
-async function enqueue(id: string, options: Options) {
+async function enqueueTeam(
+	tx: DbTx,
+	options: Options,
+	eventType: string,
+	id: string,
+	day: string | number,
+	subject: string,
+	body: string
+) {
 	const cfg = resolveNotificationConfig(options.notifyOptions?.config);
+	const admins = await tx.user.findMany({
+		where: { role: 'ADMIN', isActive: true, id: { in: options.adminIds } },
+		select: { id: true }
+	});
+	const targets: Pick<
+		Prisma.NotificationDeliveryCreateManyInput,
+		'channel' | 'recipientUserId' | 'destination'
+	>[] = admins.map((a) => ({ channel: 'IN_APP', recipientUserId: a.id }));
+	targets.push(
+		{ channel: 'TELEGRAM', destination: cfg.telegramDefaultChatId || null },
+		{ channel: 'WHATSAPP', destination: cfg.supervisorContact || null }
+	);
+	const { count } = await tx.notificationDelivery.createMany({
+		skipDuplicates: true,
+		data: targets.map((target) => ({
+			...target,
+			eventType,
+			subject,
+			body,
+			dedupeKey: [
+				eventType,
+				id,
+				day,
+				target.channel,
+				target.recipientUserId ?? target.destination ?? 'unconfigured'
+			].join(':')
+		}))
+	});
+	return count;
+}
+
+export async function enqueueLowStock(tx: DbTx, item: ConsumableItem, actorId: string) {
+	const count = await enqueueTeam(
+		tx,
+		{},
+		'LOW_STOCK',
+		item.id,
+		item.version,
+		'Stok IT menipis',
+		item.sku + ' (' + item.name + '), saldo ' + item.stock + ', minimum ' + item.minStock + '.'
+	);
+	await writeAuditLog(tx, {
+		actorId,
+		action: 'LOW_STOCK_QUEUED',
+		entityType: 'ConsumableItem',
+		entityId: item.id,
+		after: { version: item.version, count }
+	});
+}
+
+async function enqueue(id: string, options: Options) {
 	return runInTx(undefined, async (tx) => {
 		await lockGlobalGuard(tx, 'job_runner_guard');
 		trackAssetRowLockInTest(tx, id);
@@ -36,34 +96,15 @@ async function enqueue(id: string, options: Options) {
 		});
 		if (!asset?.warrantyExpiresAt) return 0;
 		const day = wibDay(asset.warrantyExpiresAt);
-		const admins = await tx.user.findMany({
-			where: { role: 'ADMIN', isActive: true, id: { in: options.adminIds } },
-			select: { id: true }
-		});
-		const targets: Pick<
-			Prisma.NotificationDeliveryCreateManyInput,
-			'channel' | 'recipientUserId' | 'destination'
-		>[] = admins.map((a) => ({ channel: 'IN_APP', recipientUserId: a.id }));
-		targets.push(
-			{ channel: 'TELEGRAM', destination: cfg.telegramDefaultChatId || null },
-			{ channel: 'WHATSAPP', destination: cfg.supervisorContact || null }
+		const count = await enqueueTeam(
+			tx,
+			options,
+			eventType,
+			id,
+			day,
+			'Garansi aset akan berakhir',
+			'Garansi ' + asset.code + ' (' + asset.name + ') berakhir pada ' + day + ' WIB.'
 		);
-		const { count } = await tx.notificationDelivery.createMany({
-			skipDuplicates: true,
-			data: targets.map((target) => ({
-				...target,
-				eventType,
-				subject: 'Garansi aset akan berakhir',
-				body: 'Garansi ' + asset.code + ' (' + asset.name + ') berakhir pada ' + day + ' WIB.',
-				dedupeKey: [
-					eventType,
-					id,
-					day,
-					target.channel,
-					target.recipientUserId ?? target.destination ?? 'unconfigured'
-				].join(':')
-			}))
-		});
 		if (count)
 			await writeAuditLog(tx, {
 				actorId: options.actorId,
@@ -76,7 +117,13 @@ async function enqueue(id: string, options: Options) {
 	});
 }
 
-export async function deliverWarrantyQueue(options: Options = {}) {
+export function deliverWarrantyQueue(options: Options = {}) {
+	return deliverQueue(eventType, options);
+}
+async function deliverQueue(eventType: 'WARRANTY_EXPIRY' | 'LOW_STOCK', options: Options) {
+	const stock = eventType === 'LOW_STOCK';
+	const ids = stock ? options.itemIds : options.assetIds;
+	const prefix = stock ? 'LOW_STOCK' : 'WARRANTY';
 	let sent = 0,
 		failed = 0,
 		skipped = 0;
@@ -86,9 +133,9 @@ export async function deliverWarrantyQueue(options: Options = {}) {
 			eventType,
 			status: { in: ['PENDING', 'FAILED'] },
 
-			...(options.assetIds
+			...(ids
 				? {
-						OR: options.assetIds.map((id) => ({
+						OR: ids.map((id) => ({
 							dedupeKey: { startsWith: eventType + ':' + id + ':' }
 						}))
 					}
@@ -123,7 +170,7 @@ export async function deliverWarrantyQueue(options: Options = {}) {
 				});
 				if (expired.count) {
 					await writeAuditLog(tx, {
-						action: 'WARRANTY_DELIVERY_FAILED',
+						action: prefix + '_DELIVERY_FAILED',
 						entityType: 'NotificationDelivery',
 						entityId: row.id,
 						after: { reason: 'CLAIM_EXPIRED' }
@@ -154,22 +201,33 @@ export async function deliverWarrantyQueue(options: Options = {}) {
 				}
 			});
 			if (!claimed.count) continue;
-			const [, assetId, day] = item.dedupeKey.split(':');
+			const [, resourceId, period] = item.dedupeKey.split(':');
 			const cfg = resolveNotificationConfig(options.notifyOptions?.config);
 			const destination =
 				item.channel === 'TELEGRAM' ? cfg.telegramDefaultChatId : cfg.supervisorContact;
 
-			const asset = await prisma.asset.findFirst({
-				where: {
-					id: assetId,
-					status: { not: 'RETIRED' },
-					warrantyExpiresAt: warrantyWindow(clock)
-				},
-				select: { warrantyExpiresAt: true }
-			});
+			const asset = stock
+				? null
+				: await prisma.asset.findFirst({
+						where: {
+							id: resourceId,
+							status: { not: 'RETIRED' },
+							warrantyExpiresAt: warrantyWindow(clock)
+						},
+						select: { warrantyExpiresAt: true }
+					});
+			const relevant = stock
+				? await prisma.consumableItem.count({
+						where: {
+							id: resourceId,
+							isActive: true,
+							stock: { lte: prisma.consumableItem.fields.minStock },
+							lowStockVersion: Number(period)
+						}
+					})
+				: asset?.warrantyExpiresAt && wibDay(asset.warrantyExpiresAt) === period;
 			const valid =
-				asset?.warrantyExpiresAt &&
-				wibDay(asset.warrantyExpiresAt) === day &&
+				relevant &&
 				(item.channel === 'IN_APP' || (destination || null) === item.destination) &&
 				(item.channel !== 'IN_APP' ||
 					(item.recipientUserId &&
@@ -189,7 +247,7 @@ export async function deliverWarrantyQueue(options: Options = {}) {
 						}
 					});
 					await writeAuditLog(tx, {
-						action: 'WARRANTY_DELIVERY_SKIPPED',
+						action: prefix + '_DELIVERY_SKIPPED',
 						entityType: 'NotificationDelivery',
 						entityId: item.id
 					});
@@ -245,6 +303,28 @@ export async function runWarrantyExpiryJob(options: Options = {}) {
 			ok,
 			summary,
 			errorText: ok ? null : 'Gagal memproses pengingat garansi.'
+		}
+	});
+	return { ok, summary, runId: run.id };
+}
+
+export async function runLowStockJob(options: Options = {}) {
+	const startedAt = new Date();
+	let ok = true,
+		summary = { sent: 0, failed: 0, skipped: 0 };
+	try {
+		summary = await deliverQueue('LOW_STOCK', options);
+	} catch {
+		ok = false;
+	}
+	const run = await prisma.scheduledJobRun.create({
+		data: {
+			jobName: 'LOW_STOCK',
+			startedAt,
+			finishedAt: new Date(),
+			ok,
+			summary,
+			errorText: ok ? null : 'Antrean stok gagal diproses.'
 		}
 	});
 	return { ok, summary, runId: run.id };

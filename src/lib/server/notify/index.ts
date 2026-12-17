@@ -169,7 +169,9 @@ export async function dispatchNotification(
 				}
 			});
 			await writeAuditLog(tx, {
-				action: 'WARRANTY_DELIVERY_' + delivery.status,
+				action:
+					(record.eventType === 'LOW_STOCK' ? 'LOW_STOCK_DELIVERY_' : 'WARRANTY_DELIVERY_') +
+					delivery.status,
 				entityType: 'NotificationDelivery',
 				entityId: delivery.id,
 				after: { channel: delivery.channel, attempts: delivery.attempts }

@@ -1323,6 +1323,7 @@ export async function getDashboardSummary(actor: PolicyUser | null | undefined) 
 	const now = new Date();
 
 	const [
+		lowStockCount,
 		assetGroups,
 		activeLoansCount,
 		activeLoanItemsCount,
@@ -1332,6 +1333,9 @@ export async function getDashboardSummary(actor: PolicyUser | null | undefined) 
 		riskReviewCount,
 		recentLoans
 	] = await Promise.all([
+		prisma.consumableItem.count({
+			where: { isActive: true, stock: { lte: prisma.consumableItem.fields.minStock } }
+		}),
 		prisma.asset.groupBy({
 			by: ['status'],
 			_count: { _all: true }
@@ -1392,6 +1396,7 @@ export async function getDashboardSummary(actor: PolicyUser | null | undefined) 
 	}
 
 	return {
+		lowStockCount,
 		totalAssets,
 		assetsByStatus,
 		loans: {

@@ -223,53 +223,80 @@ export async function patchProfile(actor: Actor, id: string, body: unknown, ip?:
 	return runInTx(undefined, async (tx) => {
 		await lockAdmin(tx, actor.id);
 		await requireActiveMasters(tx, data.departmentId, data.supplierId);
-		trackAssetRowLockInTest(tx, id);
-		await tx.$queryRaw`SELECT id FROM "Asset" WHERE id=${id} FOR UPDATE`;
-		const old = (await tx.asset.findUnique({ where: { id }, select: adminSelect })) ?? missing();
-		if (old.version !== version)
-			throw new AppError('DUPLICATE_OPERATION', 'Versi aset berubah. Muat ulang profil.');
-		const next = { ...old, ...data };
-		if (
-			next.warrantyStartsAt &&
-			next.warrantyExpiresAt &&
-			next.warrantyExpiresAt < next.warrantyStartsAt
-		)
-			throw new AppError('VALIDATION_ERROR', 'Akhir garansi mendahului tanggal mulai.');
-		const updated = await tx.asset.updateMany({
-			where: { id, version },
-			data: { ...data, version: { increment: 1 } }
-		});
-		if (!updated.count) throw new AppError('DUPLICATE_OPERATION', 'Versi aset berubah.');
-		const row = await tx.asset.findUniqueOrThrow({ where: { id }, select: adminSelect });
-		let changed = false;
-		for (const [action, keys] of [
-			['ASSET_SPEC_CHANGED', specKeys],
-			['ASSET_PURCHASE_CHANGED', purchaseFields]
-		] as const) {
-			const before: Record<string, string | number | null> = {},
-				after: typeof before = {};
-			for (const key of keys) {
-				const k = key;
-				if (jsonField(old[k]) !== jsonField(row[k])) {
-					before[key] = jsonField(old[k]);
-					after[key] = jsonField(row[k]);
-				}
-			}
-			if (!Object.keys(after).length) continue;
-			changed = true;
-			await writeAuditLog(tx, {
-				action,
-				actorId: actor.id,
-				entityType: 'Asset',
-				entityId: id,
-				before: { ...before, version },
-				after: { ...after, version: row.version },
-				ip
-			});
-		}
-		if (!changed) throw new AppError('VALIDATION_ERROR', 'Tidak ada perubahan profil.');
-		return { profile: mapProfileDto(actor, row) };
+		return applyProfile(tx, actor, id, { version, ...data }, ip);
 	});
+}
+export const upgradeSchema = profileSchema.pick({
+	version: true,
+	cpu: true,
+	ramGb: true,
+	ramType: true,
+	storageGb: true,
+	storageType: true,
+	os: true,
+	osEdition: true,
+	hostname: true,
+	macAddress: true
+});
+export async function applyProfile(
+	tx: DbTx,
+	actor: PolicyUser,
+	id: string,
+	{ version, ...data }: z.infer<typeof profileSchema>,
+	ip?: string,
+	stockTransactionId?: string
+) {
+	assertCan(actor, 'master:manage');
+	trackAssetRowLockInTest(tx, id);
+	await tx.$queryRaw`SELECT id FROM "Asset" WHERE id=${id} FOR UPDATE`;
+	const old = (await tx.asset.findUnique({ where: { id }, select: adminSelect })) ?? missing();
+	if (old.version !== version)
+		throw new AppError('DUPLICATE_OPERATION', 'Versi aset berubah. Muat ulang profil.');
+	const next = { ...old, ...data };
+	if (
+		next.warrantyStartsAt &&
+		next.warrantyExpiresAt &&
+		next.warrantyExpiresAt < next.warrantyStartsAt
+	)
+		throw new AppError('VALIDATION_ERROR', 'Akhir garansi mendahului tanggal mulai.');
+	const updated = await tx.asset.updateMany({
+		where: { id, version },
+		data: { ...data, version: { increment: 1 } }
+	});
+	if (!updated.count) throw new AppError('DUPLICATE_OPERATION', 'Versi aset berubah.');
+	const row = await tx.asset.findUniqueOrThrow({ where: { id }, select: adminSelect });
+	let changed = false;
+	for (const [action, keys] of [
+		['ASSET_SPEC_CHANGED', specKeys],
+		['ASSET_PURCHASE_CHANGED', purchaseFields]
+	] as const) {
+		const before: Record<string, string | number | null> = {},
+			after: typeof before = {};
+		for (const key of keys) {
+			const k = key;
+			if (jsonField(old[k]) !== jsonField(row[k])) {
+				before[key] = jsonField(old[k]);
+				after[key] = jsonField(row[k]);
+			}
+		}
+		if (!Object.keys(after).length) continue;
+		changed = true;
+		await writeAuditLog(tx, {
+			action,
+			actorId: actor.id,
+			entityType: 'Asset',
+			entityId: id,
+			before: { ...before, version },
+			after: {
+				...after,
+				version: row.version,
+				...(stockTransactionId ? { stockTransactionId } : {})
+			},
+			ip
+		});
+	}
+	if (!changed) throw new AppError('VALIDATION_ERROR', 'Tidak ada perubahan profil.');
+	return { profile: mapProfileDto(actor, row) };
 }
 export async function specHistory(actor: Actor, id: string, query: unknown = {}) {
 	assertCan(actor, 'cmdb:read');
