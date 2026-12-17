@@ -11,6 +11,8 @@ type LockNamespace =
 	| 'loan'
 	| 'ticket'
 	| 'master'
+	| 'consumable'
+	| 'subnet'
 	| 'asset_secret'
 	| 'evidence';
 type TrackedNamespace = LockNamespace | 'asset_row';
@@ -23,6 +25,8 @@ const LOCK_LEVEL_BY_NAMESPACE: Record<TrackedNamespace, number> = {
 	loan: 3,
 	ticket: 3,
 	master: 3,
+	consumable: 3,
+	subnet: 3,
 	asset_secret: 3,
 	evidence: 4,
 	asset_row: 5
@@ -36,6 +40,8 @@ const NAMESPACE_TIEBREAKER: Record<TrackedNamespace, number> = {
 	loan: 31,
 	ticket: 32,
 	master: 33,
+	consumable: 34,
+	subnet: 35,
 	asset_secret: 36,
 	evidence: 40,
 	asset_row: 50
@@ -114,7 +120,7 @@ export function trackAssetRowLockInTest(tx: DbTx, assetId: string): void {
  *   L0: sync_op     (lockSyncOp)
  *   L1: guard       (lockGlobalGuard)
  *   L2: user        (lockUsers — selalu diurutkan userId ASC)
- *   L3: shift_user  (lockShiftForUser) / loan (lockLoan) / ticket / master / asset_secret
+ *   L3: shift_user  (lockShiftForUser) / loan (lockLoan) / ticket / master / consumable / subnet / asset_secret
  *   L4: evidence    (lockEvidences — selalu diurutkan evidenceId ASC)
  *   L5: row lock Asset melalui updateMany berurutan assetId ASC
  *
@@ -173,6 +179,12 @@ export async function lockTicket(tx: DbTx, ticketId: string): Promise<void> {
 	await acquireAdvisoryXactLock(tx, 'ticket', ticketId.trim());
 }
 
+export async function lockConsumables(tx: DbTx, itemIds: Iterable<string>) {
+	for (const id of uniqueSortedKeys(itemIds)) await acquireAdvisoryXactLock(tx, 'consumable', id);
+}
+export async function lockSubnets(tx: DbTx, subnetIds: Iterable<string>) {
+	for (const id of uniqueSortedKeys(subnetIds)) await acquireAdvisoryXactLock(tx, 'subnet', id);
+}
 export async function lockMasters(tx: DbTx, keys: Iterable<string>) {
 	for (const key of uniqueSortedKeys(keys)) await acquireAdvisoryXactLock(tx, 'master', key);
 }

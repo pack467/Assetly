@@ -149,6 +149,7 @@ enum NotificationDeliveryStatus {
 // ---------------------------------------------------------------------
 
 model Department {
+  stockTransactions ConsumableStockTx[]
   id        String   @id @default(uuid())
   code      String   @unique
   name      String
@@ -175,6 +176,8 @@ model Vendor {
 }
 
 model User {
+  stockTransactions         ConsumableStockTx[] @relation("StockActor")
+  receivedStockTransactions ConsumableStockTx[] @relation("StockRecipient")
   gatePasses GatePass[]
   updatedAssetSecrets AssetSecret[]
   departmentId String?
@@ -237,6 +240,7 @@ model Session {
 // ---------------------------------------------------------------------
 
 model Location {
+  networkAllocations NetworkAllocation[]
   id               String  @id @default(uuid())
   name             String  @unique
   latitude         Float?
@@ -264,6 +268,8 @@ model Category {
 // ---------------------------------------------------------------------
 
 model Asset {
+  stockTransactions  ConsumableStockTx[]
+  networkAllocations NetworkAllocation[]
   secrets AssetSecret[]
   departmentId      String?
   department        Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
@@ -539,6 +545,7 @@ model GatePass {
 }
 
 model MaintenanceTicket {
+  stockTransactions        ConsumableStockTx[]
   vendorId                 String?
   vendor                   Vendor?               @relation(fields: [vendorId], references: [id], onDelete: Restrict)
   rmaNumber                String?
@@ -645,6 +652,7 @@ model TicketCategory {
 }
 
 model SupportTicket {
+  stockTransactions ConsumableStockTx[]
   id          String              @id @default(uuid())
   code        String              @unique // mis. TKT-202612-0001
   type        SupportTicketType   @default(INCIDENT)
@@ -839,4 +847,111 @@ model AssetSecret {
   @@unique([assetId, kind])
   @@unique([keyVersion, iv])
   @@index([updatedById])
+}
+
+enum StockTxDirection {
+  IN
+  OUT
+}
+
+model ConsumableItem {
+  id                String              @id @default(uuid())
+  sku               String              @unique
+  name              String
+  unit              String
+  stock             Int                 @default(0)
+  minStock          Int                 @default(0)
+  isActive          Boolean             @default(true)
+  version           Int                 @default(0)
+  lowStockVersion   Int?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  stockTransactions ConsumableStockTx[]
+
+  @@index([isActive, name])
+}
+
+model ConsumableStockTx {
+  id                  String             @id @default(uuid())
+  itemId              String
+  direction           StockTxDirection
+  quantity            Int
+  balanceAfter        Int
+  actorId             String
+  clientOpId          String             @unique
+  requestHash         String
+  note                String?
+  supportTicketId     String?
+  maintenanceTicketId String?
+  assetId             String?
+  departmentId        String?
+  recipientUserId     String?
+  reversalOfId        String?            @unique
+  createdAt           DateTime           @default(now())
+  item                ConsumableItem     @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  actor               User               @relation("StockActor", fields: [actorId], references: [id], onDelete: Restrict)
+  recipientUser       User?              @relation("StockRecipient", fields: [recipientUserId], references: [id], onDelete: Restrict)
+  supportTicket       SupportTicket?     @relation(fields: [supportTicketId], references: [id], onDelete: Restrict)
+  maintenanceTicket   MaintenanceTicket? @relation(fields: [maintenanceTicketId], references: [id], onDelete: Restrict)
+  asset               Asset?             @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  department          Department?        @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  reversalOf          ConsumableStockTx? @relation("StockReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversal            ConsumableStockTx? @relation("StockReversal")
+
+  @@index([itemId, createdAt])
+  @@index([actorId, createdAt])
+  @@index([supportTicketId, createdAt])
+  @@index([maintenanceTicketId, createdAt])
+  @@index([assetId, createdAt])
+  @@index([departmentId, createdAt])
+  @@index([recipientUserId, createdAt])
+}
+
+enum NetworkDeviceType {
+  SERVER
+  ROUTER
+  SWITCH
+  AP
+  PRINTER
+  CCTV
+  FINGERPRINT
+  NVR
+  PABX
+  OTHER
+}
+
+model NetworkSubnet {
+  id          String              @id @default(uuid())
+  name        String
+  cidr        String              @unique
+  vlanId      Int?
+  gateway     String?
+  isActive    Boolean             @default(true)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  allocations NetworkAllocation[]
+}
+
+model NetworkAllocation {
+  id         String            @id @default(uuid())
+  subnetId   String
+  ipAddress  String
+  deviceType NetworkDeviceType
+  label      String
+  assetId    String?
+  locationId String?
+  portNote   String?
+  ssid       String?
+  nvrRef     String?
+  channel    Int?
+  releasedAt DateTime?
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+  subnet     NetworkSubnet     @relation(fields: [subnetId], references: [id], onDelete: Restrict)
+  asset      Asset?            @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  location   Location?         @relation(fields: [locationId], references: [id], onDelete: Restrict)
+
+  @@index([subnetId, releasedAt])
+  @@index([assetId])
+  @@index([locationId])
 }

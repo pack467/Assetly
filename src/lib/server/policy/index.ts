@@ -29,6 +29,13 @@ export type PolicyAction =
 	| 'ticket:create'
 	| 'ticket:manage'
 	| 'maintenance:create'
+	| 'consumable:read'
+	| 'consumable:out'
+	| 'ipam:read'
+	| 'consumable:manage'
+	| 'consumable:in'
+	| 'consumable:correct'
+	| 'ipam:manage'
 	| 'gate_pass:issue'
 	| 'gate_pass:document'
 	| 'maintenance:manage'
@@ -82,6 +89,14 @@ export function can(
 			return role === 'ADMIN' || role === 'OFFICER' || role === 'BORROWER';
 
 		// Kelola user, kategori, lokasi, barang, impor CSV, cetak QR: Hanya ADMIN
+		case 'consumable:read':
+		case 'consumable:out':
+		case 'ipam:read':
+			return user.isActive === true && (role === 'ADMIN' || role === 'OFFICER');
+		case 'consumable:manage':
+		case 'consumable:in':
+		case 'consumable:correct':
+		case 'ipam:manage':
 		case 'gate_pass:issue':
 		case 'gate_pass:document':
 		case 'asset_secret:metadata':
