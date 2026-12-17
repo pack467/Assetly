@@ -191,6 +191,32 @@ export function mapEvidenceResponseDto<T extends { evidence: Record<string, unkn
 	};
 }
 
+const operationalFields = [
+	'id',
+	'assetId',
+	'status',
+	'kind',
+	'handler',
+	'vendorName',
+	'sentToVendorAt',
+	'expectedDoneAt',
+	'returnedFromVendorAt',
+	'serviceWarrantyExpiresAt',
+	'problem',
+	'outcome',
+	'result'
+] as const;
+
+function maintenanceSummary(actor: PolicyUser | null | undefined, value: unknown) {
+	if (!value || typeof value !== 'object') return null;
+	return pickFields(
+		value as Record<string, unknown>,
+		isHelpdeskStaff(actor) && actor?.isActive !== false
+			? operationalFields
+			: ['kind', 'status', 'expectedDoneAt']
+	);
+}
+
 /**
  * Menyaring objek Asset berdasarkan peran pemanggil (#9):
  * - Menyertakan qrTokenHash (SHA-256 satu arah dari qrToken 144-bit) untuk seluruh peran agar scan QR offline tetap jalan.
@@ -221,6 +247,8 @@ export function mapAssetRecordDto<T extends Record<string, unknown> | null | und
 		'allowedActions',
 		'requiresApproval'
 	]);
+	if ('activeMaintenance' in clone)
+		clone.activeMaintenance = maintenanceSummary(actor, clone.activeMaintenance);
 	if (qrTokenHash) clone.qrTokenHash = qrTokenHash;
 	if (isAdmin(actor)) return stripForbiddenKeysDeep(actor, clone) as T;
 	delete clone.qrToken;
@@ -275,12 +303,11 @@ export function mapAssetScanResponseDto<
 	return {
 		...stripForbiddenKeysDeep(
 			actor,
-			pickFields(payload, [
-				'allowedActions',
-				'currentHolder',
-				'requiresApproval',
-				'activeMaintenance'
-			])
+			pickFields(payload, ['allowedActions', 'currentHolder', 'requiresApproval'])
+		),
+		activeMaintenance: maintenanceSummary(
+			actor,
+			(payload as Record<string, unknown>).activeMaintenance
 		),
 		asset: mapAssetRecordDto(actor, payload.asset),
 		activeLoanItem: hideOtherBorrowerActiveLoan
@@ -479,7 +506,28 @@ export function mapMaintenanceTicketRecordDto<T extends Record<string, unknown> 
 		return ticket;
 	}
 
-	const clone: Record<string, unknown> = { ...ticket };
+	if (!isAdmin(actor) || actor?.isActive === false) return maintenanceSummary(actor, ticket) as T;
+	const clone = pickFields(ticket, [
+		...operationalFields,
+		'priority',
+		'sourceLoanItemId',
+		'openedById',
+		'openedAt',
+		'completedAt',
+		'asset',
+		'openedBy',
+		'sourceLoanItem',
+		'supportTicket',
+		'cost',
+		'vendorId',
+		'claimType',
+		'rmaNumber',
+		'carrierName',
+		'carrierCompany',
+		'trackingNumber',
+		'costDetails',
+		'receiptEvidenceId'
+	]);
 	if (clone.asset && typeof clone.asset === 'object') {
 		clone.asset = mapAssetRecordDto(actor, clone.asset as Record<string, unknown>);
 	}
@@ -512,18 +560,17 @@ export function mapMaintenanceTicketListResponseDto<
 	T extends { items: Array<Record<string, unknown>> }
 >(actor: PolicyUser | null | undefined, payload: T): T {
 	return {
-		...payload,
+		...pickFields(payload, ['pagination']),
 		items: payload.items.map((item) => mapMaintenanceTicketRecordDto(actor, item))
-	};
+	} as T;
 }
 
 export function mapMaintenanceTicketSingleResponseDto<
 	T extends { ticket: Record<string, unknown> }
 >(actor: PolicyUser | null | undefined, payload: T): T {
 	return {
-		...payload,
 		ticket: mapMaintenanceTicketRecordDto(actor, payload.ticket)
-	};
+	} as T;
 }
 
 function isHelpdeskStaff(actor: PolicyUser | null | undefined): boolean {
@@ -596,6 +643,8 @@ export function mapSupportTicketRecordDto<T extends Record<string, unknown> | nu
 	if ('location' in clone) {
 		clone.location = mapNestedLocationSummaryDto(actor, clone.location);
 	}
+	if ('maintenanceTicket' in clone)
+		clone.maintenanceTicket = maintenanceSummary(actor, clone.maintenanceTicket);
 	if (Array.isArray(clone.tasks)) {
 		clone.tasks = clone.tasks.map((rawTask) => {
 			if (!rawTask || typeof rawTask !== 'object') return rawTask;

@@ -160,6 +160,7 @@ model Department {
 }
 
 model Vendor {
+  serviceTickets MaintenanceTicket[]
   id        String   @id @default(uuid())
   code      String   @unique
   name      String
@@ -174,6 +175,7 @@ model Vendor {
 }
 
 model User {
+  gatePasses GatePass[]
   updatedAssetSecrets AssetSecret[]
   departmentId String?
   department Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
@@ -336,6 +338,7 @@ model AccessoryTemplate {
 // ---------------------------------------------------------------------
 
 model Evidence {
+  receiptTicket MaintenanceTicket?
   id                String          @id @default(uuid())
   purpose           EvidencePurpose
   imageKey          String          // kunci di storage privat, tampilkan lewat signed URL
@@ -509,7 +512,47 @@ model ShiftItem {
 // PERBAIKAN & PERAWATAN
 // ---------------------------------------------------------------------
 
+enum MaintenanceClaimType {
+  WARRANTY
+  PAID
+}
+
+enum GatePassDirection {
+  OUT
+  IN
+}
+
+model GatePass {
+  id              String            @id @default(uuid())
+  ticketId        String
+  direction       GatePassDirection
+  documentNo      String            @unique
+  issuedById      String
+  issuedAt        DateTime          @default(now())
+  snapshot        Json
+  templateVersion Int
+  createdAt       DateTime          @default(now())
+  ticket          MaintenanceTicket @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+  issuedBy        User              @relation(fields: [issuedById], references: [id], onDelete: Restrict)
+
+  @@unique([ticketId, direction])
+}
+
 model MaintenanceTicket {
+  vendorId                 String?
+  vendor                   Vendor?               @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  rmaNumber                String?
+  claimType                MaintenanceClaimType?
+  carrierName              String?
+  carrierCompany           String?
+  trackingNumber           String?
+  returnedFromVendorAt     DateTime?
+  serviceWarrantyExpiresAt DateTime?
+  costDetails              String?
+  receiptEvidenceId        String?               @unique
+  receiptEvidence          Evidence?             @relation(fields: [receiptEvidenceId], references: [id], onDelete: Restrict)
+  gatePasses               GatePass[]
+
   id               String              @id @default(uuid())
   assetId          String
   kind             MaintenanceKind     @default(REPAIR)
@@ -532,6 +575,9 @@ model MaintenanceTicket {
   openedBy       User           @relation(fields: [openedById], references: [id])
   sourceLoanItem LoanItem?      @relation(fields: [sourceLoanItemId], references: [id])
   supportTicket  SupportTicket?
+
+  @@index([vendorId])
+  @@index([rmaNumber])
 
   @@index([assetId])
   @@index([status])

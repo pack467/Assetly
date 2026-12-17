@@ -1,3 +1,4 @@
+import { assertCan } from '$lib/server/policy';
 import type { RequestHandler } from './$types';
 import { prisma } from '$lib/server/db';
 import { readPrivateEvidenceFile, verifyEvidenceSignedUrl } from '$lib/server/storage';
@@ -7,13 +8,14 @@ export const GET: RequestHandler = async (event) => {
 	try {
 		const evidence = await prisma.evidence.findUnique({
 			where: { id: event.params.id },
-			select: { id: true, imageKey: true, purgedAt: true }
+			select: { id: true, purpose: true, imageKey: true, purgedAt: true }
 		});
 
 		if (!evidence) {
 			throw new AppError('NOT_FOUND', 'Bukti foto tidak ditemukan.');
 		}
 
+		if (evidence.purpose === 'MAINTENANCE') assertCan(event.locals.user, 'maintenance:manage');
 		if (evidence.purgedAt) {
 			throw new AppError(
 				'NOT_FOUND',
@@ -44,7 +46,8 @@ export const GET: RequestHandler = async (event) => {
 			status: 200,
 			headers: {
 				'content-type': 'image/jpeg',
-				'cache-control': 'private, max-age=300',
+				'cache-control':
+					evidence.purpose === 'MAINTENANCE' ? 'private, no-store' : 'private, max-age=300',
 				'x-content-type-options': 'nosniff'
 			}
 		});

@@ -27,6 +27,7 @@ export async function uploadEvidence(
 	assertCan(actor, 'asset:read');
 	const currentUser = actor;
 	const { meta, fileBuffer } = params;
+	if (meta.purpose === 'MAINTENANCE') assertCan(actor, 'maintenance:manage');
 	const clientEvidenceKey = meta.clientEvidenceKey?.trim() || null;
 
 	// R-06: Idempotensi terhadap retry unggah foto saat sinyal terputus — kembalikan Evidence yang sudah tersimpan tanpa menulis file ganda
@@ -41,6 +42,8 @@ export async function uploadEvidence(
 					'Kunci bukti foto (clientEvidenceKey) sudah digunakan oleh pengguna lain.'
 				);
 			}
+			if (existingByKey.purpose !== meta.purpose || existingByKey.purgedAt)
+				throw new AppError('DUPLICATE_OPERATION', 'Kunci foto tidak bisa digunakan kembali.');
 			const existingSigned = createEvidenceSignedUrl(existingByKey.id, existingByKey.imageKey);
 			return {
 				evidence: existingByKey,
@@ -238,7 +241,12 @@ export async function uploadEvidence(
 			const raceExisting = await prisma.evidence.findUnique({
 				where: { clientEvidenceKey }
 			});
-			if (raceExisting && raceExisting.userId === currentUser.id) {
+			if (
+				raceExisting &&
+				raceExisting.userId === currentUser.id &&
+				raceExisting.purpose === meta.purpose &&
+				!raceExisting.purgedAt
+			) {
 				const raceSigned = createEvidenceSignedUrl(raceExisting.id, raceExisting.imageKey);
 				return {
 					evidence: raceExisting,
@@ -279,6 +287,11 @@ export async function getEvidenceDetail(actor: PolicyUser | null | undefined, ev
 		throw new AppError('NOT_FOUND', 'Data bukti foto tidak ditemukan.');
 	}
 
+	if (evidence.purpose === 'MAINTENANCE') {
+		assertCan(actor, 'maintenance:manage');
+		if (evidence.purgedAt)
+			throw new AppError('NOT_FOUND', 'Foto nota telah dihapus sesuai retensi BR-18.');
+	}
 	if (currentUser.role === 'BORROWER' && evidence.userId !== currentUser.id) {
 		throw new AppError('FORBIDDEN', 'Anda tidak memiliki akses ke bukti foto ini.');
 	}
@@ -298,12 +311,17 @@ export async function getEvidenceDetail(actor: PolicyUser | null | undefined, ev
  */
 async function verifyEvidenceNotReferencedInDb(tx: DbTx, evidenceIds: string[]): Promise<void> {
 	const [
+		usedInReceipt,
 		usedInLoanItem,
 		usedInHandover,
 		usedInSupportTicket,
 		usedInTicketFollowup,
 		usedInShiftCloseRows
 	] = await Promise.all([
+		tx.maintenanceTicket.findFirst({
+			where: { receiptEvidenceId: { in: evidenceIds } },
+			select: { receiptEvidenceId: true }
+		}),
 		tx.loanItem.findFirst({
 			where: {
 				OR: [
@@ -343,6 +361,7 @@ async function verifyEvidenceNotReferencedInDb(tx: DbTx, evidenceIds: string[]):
 	const usedInShiftClose = usedInShiftCloseRows[0] ?? null;
 
 	if (
+		usedInReceipt ||
 		usedInLoanItem ||
 		usedInHandover ||
 		usedInSupportTicket ||
@@ -350,6 +369,7 @@ async function verifyEvidenceNotReferencedInDb(tx: DbTx, evidenceIds: string[]):
 		usedInShiftClose
 	) {
 		const duplicateId =
+			usedInReceipt?.receiptEvidenceId ??
 			usedInLoanItem?.checkoutEvidenceId ??
 			usedInLoanItem?.returnEvidenceId ??
 			usedInLoanItem?.damageEvidenceId ??
@@ -495,7 +515,7 @@ export async function validateMultiPurposeEvidencesUnused(
 
 	for (const entry of params.entries) {
 		const ev = evMap.get(entry.evidenceId.trim());
-		if (!ev) {
+		if (!ev || ev.purgedAt) {
 			throw new AppError(
 				'EVIDENCE_REQUIRED',
 				`Data foto bukti ${entry.actionLabel} tidak ditemukan.`,

@@ -29,6 +29,8 @@ export type PolicyAction =
 	| 'ticket:create'
 	| 'ticket:manage'
 	| 'maintenance:create'
+	| 'gate_pass:issue'
+	| 'gate_pass:document'
 	| 'maintenance:manage'
 	| 'maintenance:read'
 	| 'handover:document'
@@ -80,6 +82,8 @@ export function can(
 			return role === 'ADMIN' || role === 'OFFICER' || role === 'BORROWER';
 
 		// Kelola user, kategori, lokasi, barang, impor CSV, cetak QR: Hanya ADMIN
+		case 'gate_pass:issue':
+		case 'gate_pass:document':
 		case 'asset_secret:metadata':
 		case 'asset_secret:write':
 		case 'asset_secret:reveal':

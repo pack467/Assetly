@@ -294,3 +294,7 @@ Pastikan pada `.env` server, variabel `CORS_ALLOWED_ORIGINS` memuat `https://loc
 4. Cocokkan jumlah hasil verifikasi dengan jumlah baris. Lepas kunci lama dari proses dan jalankan `--verify` dengan hanya kunci baru dan versi 2. Setelah sukses, pasang keduanya di app, aktifkan kembali dan uji akses serta audit. Simpan backup baru. Pertahankan versi lama di tempat terpisah selama masih ada backup lama yang bergantung padanya.
 
 Acuan kriptografi tersedia di [Node.js Crypto](https://nodejs.org/docs/latest-v22.x/api/crypto.html) dan [OWASP Cryptographic Storage](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html).
+
+## Surat Jalan Satpam (2B-3)
+
+Jalankan `npx.cmd prisma migrate deploy` lalu `npx.cmd prisma generate` sebelum menjalankan versi baru. Atur `COMPANY_NAME` di lingkungan server dan mulai ulang aplikasi. Jika kosong, kop memakai **IT Asset Management (ITAM)**. Perubahan hanya berlaku pada surat baru. Pertahankan sequence `gate_pass_seq` saat pemulihan DB. Nomor global enam digit tidak direset tiap tahun dan perlu ditinjau sebelum mencapai 999999. Kamera nota memerlukan HTTPS atau localhost.

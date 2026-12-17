@@ -83,3 +83,9 @@ Pada 2B-1, `department:lookup` dan `cmdb:read` untuk ADMIN dan OFFICER. Master, 
 - PUT juga menerima `expectedRevision` (0 untuk baru) dan `secretValue` (string atau pasangan username dan password). POST reveal mengembalikan satu `secretValue` setelah commit. Tampilan dibersihkan saat kehilangan fokus, berpindah halaman atau setelah 30 detik.
 - Kunci runtime `ASSET_VAULT_MASTER_KEY` dibuat dari 32 byte acak kriptografis dalam Base64, versi awal 1. Cadangkan tiap versi di luar DB dan Git. Untuk rotasi hentikan penulis, verifikasi backup, gunakan kunci lama dan baru di proses batch, lanjutkan batch yang terputus, verifikasi dengan kunci baru saja, lalu aktifkan app. Ikuti [DEPLOY §8](DEPLOY.md#8-brankas-aset-2b-2) sebelum aktivasi.
 - Jalankan `npx.cmd vitest run tests/stage2b2.spec.ts` untuk pengujian skema PostgreSQL terisolasi, rollback audit, rotasi, DTO dan penghapusan nilai di UI. Tahap 2B-3 dan 2B-4 tetap di luar cakupan.
+
+## 2B-3 — RMA dan surat jalan
+
+- K3 memakai tahun WIB saat terbit dan sequence global dengan celah yang diizinkan. Kop `COMPANY_NAME` kosong memakai **IT Asset Management (ITAM)**. Salinan vendor saat start dan identitas aset saat terbit disimpan pada surat. Cetak ulang memakai versi template semula.
+- Foto MAINTENANCE privat sejak unggah melalui jalur kamera BR-04. Satu nota per tiket, tidak dapat dilepas untuk dipakai kembali. Retensi BR-18 tetap berlaku. Tiket lama tanpa vendor master tetap memakai penyelesaian lama.
+- Uji dengan `npx.cmd vitest run tests/stage2b3.spec.ts`. Di /admin/maintenance mulai servis vendor, terbitkan OUT, catat kepulangan lewat IN, lengkapi biaya dan hasil, lalu selesaikan. Afkir tanpa IN membutuhkan alasan eksplisit.
