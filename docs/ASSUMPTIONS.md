@@ -68,3 +68,10 @@ Dokumen ini mencatat semua keputusan terbuka pada **Bagian 21 `PROJECT_SPEC.md`*
 - K6 (2B-4) — IPv4 global /8–/30 tanpa overlap atau IP ganda antar-cabang, VLAN 1–4094 sebagai metadata. ADMIN mengelola dan OFFICER membaca termasuk /m/ipam. IPv6 ditunda.
 
 Pada 2B-1, `department:lookup` dan `cmdb:read` untuk ADMIN dan OFFICER. Master, pembelian dan mutasi memakai `master:manage`. Aksi lama tetap berlaku.
+
+### Operasional 2B-1
+
+- Master departemen dan vendor, penautan pengguna, profil serta riwayat aset, filter dan pengingat garansi tersedia di Web Admin. Profil teknis staf di HP diminta saat online dengan `view=technical`, tanpa masuk cache scan/sync. Tanggal beli lama tetap kompatibel. Modul 2B-2 sampai 2B-4 belum diimplementasikan.
+- Terapkan `npx.cmd prisma migrate deploy`, jalankan `npx.cmd prisma generate`, lalu jalankan server dengan `npm.cmd run dev` untuk pengembangan. Gunakan variabel notifikasi yang sudah ada. Scheduler mengikuti `JOBS_ENABLED`, dimulai pada permintaan pertama melalui hook server, memeriksa garansi saat mulai dan setiap 24 jam. Pemicu manual tersedia di dashboard. Periksa histori lewat `GET /api/v1/admin/jobs?jobName=WARRANTY_EXPIRY` dan hasil kanal lewat `GET /api/v1/admin/notifications?eventType=WARRANTY_EXPIRY`.
+- Klaim pengiriman berlaku 60 detik. Worker memeriksa antrean setiap 15 menit dengan maksimal tiga percobaan dan jeda 15 lalu 30 menit. Setelah proses mati di tengah pengiriman, penyedia mungkin telah menerima pesan sebelum status tersimpan. Periksa penyedia bila klaim terakhir kedaluwarsa. Kanal tanpa konfigurasi berstatus SKIPPED.
+- Jalankan `npx.cmd vitest run tests/stage2b1.spec.ts` untuk regresi terfokus. Pengiriman eksternal memakai adapter tiruan saat pengujian.
