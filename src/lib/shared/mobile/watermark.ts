@@ -6,7 +6,13 @@ export type WatermarkActionLabel =
 	| 'SERAH TERIMA'
 	| 'TIKET'
 	| 'TIKET HELPDESK'
-	| 'TINDAK LANJUT TIKET';
+	| 'TINDAK LANJUT TIKET'
+	| 'SERAH CUSTODY (BAST-S)'
+	| 'KEMBALI CUSTODY (BAST-K)'
+	| 'TERIMA SERVIS CUSTODY'
+	| 'SERAH ULANG SERVIS'
+	| 'DETAIL RUSAK CUSTODY'
+	| 'PELAKSANAAN PM';
 
 export interface WatermarkMetadata {
 	actionLabel: WatermarkActionLabel;

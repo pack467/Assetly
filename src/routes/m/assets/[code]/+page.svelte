@@ -146,7 +146,7 @@
 	let unsubscribeCart: (() => void) | null = null;
 
 	function handleAddCurrentToCart() {
-		if (!scanData) return;
+		if (!scanData || scanData.asset.status !== 'AVAILABLE') return;
 		const res = addCartItem({
 			assetId: scanData.asset.id,
 			code: scanData.asset.code,
@@ -852,7 +852,9 @@
 						? 'bg-emerald-100 text-emerald-800'
 						: scanData.asset.status === 'BORROWED'
 							? 'bg-blue-100 text-blue-800'
-							: 'bg-amber-100 text-amber-900'}"
+							: scanData.asset.status === 'ASSIGNED'
+								? 'bg-teal-100 text-teal-800'
+								: 'bg-amber-100 text-amber-900'}"
 				>
 					{AssetStatusLabels[scanData.asset.status]}
 				</span>
@@ -991,6 +993,9 @@
 								oleh peminjam tersebut atau Petugas.
 							{:else if scanData.asset.status === 'PENDING_APPROVAL'}
 								Barang ini sedang menunggu persetujuan peminjaman dari Admin.
+							{:else if scanData.asset.status === 'ASSIGNED'}
+								Barang ini berstatus <strong>Dialokasikan Tetap</strong> sebagai inventaris pegangan kerja
+								dan tidak tersedia untuk peminjaman sementara.
 							{:else if scanData.asset.status === 'DAMAGED'}
 								Barang ini berstatus <strong>Rusak</strong> dan menunggu tindak lanjut perbaikan Admin
 								(BR-10).

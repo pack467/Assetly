@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import {
 		AssetStatusLabels,
+		CustodyStateLabels,
 		getAllowedAdminSpecialStatusTargets,
 		type AdminSpecialAssetStatusKey,
 		type AssetStatusKey
@@ -117,6 +118,42 @@
 	let statusTargetAsset = $state<AssetItem | null>(null);
 	let nextSpecialStatus = $state<'AVAILABLE' | 'LOST' | 'RETIRED'>('LOST');
 	let statusNote = $state('');
+
+	// Panel ringkas pemegang Custody aktif khusus ADMIN (dimuat dari /api/v1/asset-assignments tanpa mencemari DTO /assets)
+	interface ActiveAssetCustodySummary {
+		id: string;
+		state: string;
+		assignedAt: string;
+		employee: {
+			id: string;
+			name: string;
+			employeeCode: string | null;
+			jobTitle: string | null;
+			department?: { code: string; name: string } | null;
+		};
+		issueDocument: { id: string; documentNo: string } | null;
+	}
+	let custodyPanelAsset = $state<AssetItem | null>(null);
+	let custodyPanelLoading = $state(false);
+	let custodyPanelItem = $state<ActiveAssetCustodySummary | null>(null);
+
+	async function openAssetCustodySummary(item: AssetItem) {
+		custodyPanelAsset = item;
+		custodyPanelItem = null;
+		custodyPanelLoading = true;
+		window.scrollTo({ top: 0 });
+		try {
+			const res = await fetch(
+				`/api/v1/asset-assignments?assetId=${encodeURIComponent(item.id)}&openOnly=true&pageSize=1`
+			);
+			if (res.ok) {
+				const data = await res.json();
+				custodyPanelItem = (data.items ?? [])[0] ?? null;
+			}
+		} finally {
+			custodyPanelLoading = false;
+		}
+	}
 
 	// Panel Impor CSV
 	let showImportPanel = $state(false);
@@ -406,6 +443,88 @@
 			class="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700 print:hidden"
 		>
 			{successMsg}
+		</div>
+	{/if}
+
+	{#if custodyPanelAsset}
+		<div
+			class="rounded-xl border border-teal-300 bg-teal-50/60 p-4 text-sm text-slate-900 print:hidden"
+		>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="font-bold">
+					Ringkasan Custody Aset: <span class="font-mono">{custodyPanelAsset.code}</span> —
+					{custodyPanelAsset.name}
+				</div>
+				<button
+					type="button"
+					onclick={() => {
+						custodyPanelAsset = null;
+						custodyPanelItem = null;
+					}}
+					class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700"
+				>
+					Tutup
+				</button>
+			</div>
+			{#if custodyPanelLoading}
+				<p class="mt-2 text-xs text-slate-600">Memuat informasi pemegang custody...</p>
+			{:else if custodyPanelItem}
+				<div class="mt-2 flex flex-wrap items-center justify-between gap-3 text-xs">
+					<div class="space-y-0.5">
+						<div>
+							Pemegang Aktif:
+							<a
+								href={`/admin/employees/${custodyPanelItem.employee.id}`}
+								class="font-bold text-teal-900 underline"
+							>
+								{custodyPanelItem.employee.name}
+							</a>
+							{custodyPanelItem.employee.employeeCode
+								? ` · NIK ${custodyPanelItem.employee.employeeCode}`
+								: ''}
+							{custodyPanelItem.employee.department
+								? ` · ${custodyPanelItem.employee.department.name}`
+								: ''}
+						</div>
+						<div class="text-slate-600">
+							State Custody:
+							<strong>
+								{CustodyStateLabels[custodyPanelItem.state as keyof typeof CustodyStateLabels] ??
+									custodyPanelItem.state}
+							</strong>
+							· Diserahkan: {new Date(custodyPanelItem.assignedAt).toLocaleString('id-ID')}
+						</div>
+					</div>
+					<div class="flex flex-wrap items-center gap-2">
+						{#if custodyPanelItem.issueDocument}
+							<a
+								href={`/api/v1/custody-documents/${custodyPanelItem.issueDocument.id}/pdf`}
+								target="_blank"
+								rel="noreferrer"
+								class="rounded-lg border border-teal-700 bg-white px-3 py-1.5 font-semibold text-teal-900"
+							>
+								PDF {custodyPanelItem.issueDocument.documentNo}
+							</a>
+						{/if}
+						<a
+							href={`/admin/custody/${custodyPanelItem.id}`}
+							class="rounded-lg bg-slate-900 px-3 py-1.5 font-semibold text-white hover:bg-slate-800"
+						>
+							Buka Detail Custody →
+						</a>
+					</div>
+				</div>
+			{:else}
+				<div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700">
+					<span>Barang ini saat ini tidak memiliki alokasi custody yang sedang terbuka.</span>
+					<a
+						href={`/admin/custody?assetId=${encodeURIComponent(custodyPanelAsset.id)}`}
+						class="font-semibold text-teal-900 underline"
+					>
+						Lihat Riwayat Custody Barang Ini →
+					</a>
+				</div>
+			{/if}
 		</div>
 	{/if}
 
@@ -917,7 +1036,12 @@
 								</td>
 								<td class="px-4 py-3">
 									<span
-										class="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-800"
+										class="rounded-full px-2.5 py-0.5 text-xs font-medium {item.status ===
+										'ASSIGNED'
+											? 'bg-teal-100 text-teal-900 font-semibold'
+											: item.status === 'AVAILABLE'
+												? 'bg-emerald-100 text-emerald-800'
+												: 'bg-slate-100 text-slate-800'}"
 									>
 										{AssetStatusLabels[item.status]}
 									</span>
@@ -959,6 +1083,22 @@
 										class="text-xs font-semibold text-slate-800 underline"
 										href={'/admin/assets/' + item.id + '/vault'}>Brankas</a
 									>
+									{#if item.status === 'ASSIGNED' || item.status === 'IN_MAINTENANCE'}
+										<button
+											type="button"
+											onclick={() => openAssetCustodySummary(item)}
+											class="text-xs font-semibold text-teal-800 underline"
+										>
+											Custody
+										</button>
+									{:else if item.status === 'AVAILABLE'}
+										<a
+											href={`/admin/custody?assetId=${encodeURIComponent(item.id)}`}
+											class="text-xs font-semibold text-teal-800 underline"
+										>
+											Custody
+										</a>
+									{/if}
 									{#if getAllowedAdminSpecialStatusTargets(item.status).length > 0}
 										<button
 											type="button"

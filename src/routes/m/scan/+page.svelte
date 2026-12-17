@@ -389,7 +389,9 @@
 							? 'bg-emerald-100 text-emerald-800'
 							: item.status === 'BORROWED'
 								? 'bg-blue-100 text-blue-800'
-								: 'bg-slate-100 text-slate-700'}"
+								: item.status === 'ASSIGNED'
+									? 'bg-teal-100 text-teal-800'
+									: 'bg-slate-100 text-slate-700'}"
 					>
 						{AssetStatusLabels[item.status]}
 					</span>

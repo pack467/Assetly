@@ -1,9 +1,11 @@
 <script lang="ts">
 	import RmaPanel from './RmaPanel.svelte';
+	import CustodyCamera from '$lib/components/CustodyCamera.svelte';
 	import { adminRequest, masterOptions, wibDate, type Option } from '$lib/client/cmdb';
 	import { onMount } from 'svelte';
 	import {
 		AssetStatusLabels,
+		CustodyStateLabels,
 		MaintenanceHandlerLabels,
 		MaintenanceKindLabels,
 		MaintenanceOutcomeLabels,
@@ -38,6 +40,19 @@
 		cost: number | null;
 		result: string | null;
 		outcome: keyof typeof MaintenanceOutcomeLabels | null;
+		assignmentId?: string | null;
+		custodySummary?: {
+			id: string;
+			state: keyof typeof CustodyStateLabels;
+			assignedAt: string;
+			employee: {
+				id: string;
+				name: string;
+				email: string;
+				employeeCode: string | null;
+				jobTitle: string | null;
+			} | null;
+		} | null;
 		asset: {
 			id: string;
 			code: string;
@@ -86,6 +101,12 @@
 	const field = 'mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm';
 	let startSentAt = $state('');
 	let startExpectedDone = $state('');
+	let startAssignmentId = $state<string | null>(null);
+	let startCustodyHolderLabel = $state('');
+	let startServiceInEvidenceId = $state<string | null>(null);
+	let startServiceInLocationId = $state<string | null>(null);
+	let startServiceInNote = $state('');
+	let startClientOpId = $state<string>(crypto.randomUUID());
 	let starting = $state(false);
 
 	// Panel aksi Selesaikan Perbaikan
@@ -93,6 +114,8 @@
 	let completeOutcome = $state<'REPAIRED' | 'RETIRED'>('REPAIRED');
 	let completeCost = $state<number>();
 	let completeResult = $state('');
+	let completeDecisionRef = $state('');
+	let completeClientOpId = $state<string>(crypto.randomUUID());
 	let completing = $state(false);
 
 	async function loadData() {
@@ -192,15 +215,44 @@
 					warranty = 'Gagal memuat vendor dan garansi. Buka ulang panel.';
 			});
 		startSentAt = '';
+		startAssignmentId = null;
+		startCustodyHolderLabel = '';
+		startServiceInEvidenceId = null;
+		startServiceInLocationId = null;
+		startServiceInNote = '';
+		startClientOpId = crypto.randomUUID();
 		startExpectedDone = ticket.expectedDoneAt
 			? new Date(ticket.expectedDoneAt).toISOString().slice(0, 16)
 			: '';
+
+		if (ticket.asset.status === 'ASSIGNED') {
+			fetch(
+				`/api/v1/asset-assignments?assetId=${encodeURIComponent(ticket.assetId)}&openOnly=true&pageSize=1`
+			)
+				.then(async (r) => (r.ok ? r.json() : null))
+				.then((json) => {
+					if (activeStartId !== ticket.id || !json) return;
+					const openAsg = (json.items ?? [])[0];
+					if (openAsg) {
+						startAssignmentId = openAsg.id;
+						startCustodyHolderLabel = `${openAsg.employee?.name ?? 'Karyawan'}${openAsg.employee?.employeeCode ? ` (NIK ${openAsg.employee.employeeCode})` : ''}`;
+					}
+				})
+				.catch(() => {});
+		}
 	}
 
-	async function handleStartSubmit(e: SubmitEvent, ticketId: string) {
+	async function handleStartSubmit(e: SubmitEvent, ticket: MaintenanceTicketRecord) {
 		e.preventDefault();
 		errorMsg = '';
 		successMsg = '';
+		const ticketId = ticket.id;
+		const isAssignedAsset = ticket.asset.status === 'ASSIGNED';
+		if (isAssignedAsset && (!startAssignmentId || !startServiceInEvidenceId)) {
+			errorMsg =
+				'Barang berstatus Dialokasikan Tetap (ASSIGNED) wajib melampirkan foto bukti penerimaan servis (CUSTODY_SERVICE_IN).';
+			return;
+		}
 		starting = true;
 		try {
 			const res = await fetch(`/api/v1/maintenance-tickets/${ticketId}/start`, {
@@ -213,12 +265,25 @@
 						: {}),
 					sentToVendorAt:
 						startHandler === 'VENDOR' && startSentAt ? new Date(startSentAt).toISOString() : null,
-					expectedDoneAt: startExpectedDone ? new Date(startExpectedDone).toISOString() : null
+					expectedDoneAt: startExpectedDone ? new Date(startExpectedDone).toISOString() : null,
+					...(isAssignedAsset
+						? {
+								clientOpId: startClientOpId,
+								assignmentId: startAssignmentId,
+								serviceInEvidenceId: startServiceInEvidenceId,
+								serviceInLocationId: startServiceInLocationId,
+								serviceInCondition: 'NORMAL',
+								serviceInNote: startServiceInNote.trim() || null
+							}
+						: {})
 				})
 			});
 			const data = await res.json();
 			if (!res.ok) {
 				errorMsg = data?.error?.message || 'Gagal memulai pengerjaan perbaikan.';
+				if (res.status === 409) {
+					startClientOpId = crypto.randomUUID();
+				}
 				return;
 			}
 			successMsg = `Pengerjaan perbaikan ${data.ticket.asset.code} dimulai; status barang kini Dalam Perbaikan.`;
@@ -235,12 +300,21 @@
 		completeOutcome = 'REPAIRED';
 		completeCost = ticket.cost ?? undefined;
 		completeResult = '';
+		completeDecisionRef = '';
+		completeClientOpId = crypto.randomUUID();
 	}
 
-	async function handleCompleteSubmit(e: SubmitEvent, ticketId: string) {
+	async function handleCompleteSubmit(e: SubmitEvent, ticket: MaintenanceTicketRecord) {
 		e.preventDefault();
 		errorMsg = '';
 		successMsg = '';
+		const ticketId = ticket.id;
+		const isCustodyTicket = Boolean(ticket.assignmentId);
+		if (isCustodyTicket && completeOutcome === 'RETIRED' && completeDecisionRef.trim().length < 3) {
+			errorMsg =
+				'Referensi keputusan afkir (decisionRef) wajib diisi minimal 3 karakter untuk menutup custody aset yang diafkir.';
+			return;
+		}
 		completing = true;
 		try {
 			const res = await fetch(`/api/v1/maintenance-tickets/${ticketId}/complete`, {
@@ -249,15 +323,29 @@
 				body: JSON.stringify({
 					outcome: completeOutcome,
 					cost: completeCost ?? null,
-					result: completeResult.trim()
+					result: completeResult.trim(),
+					...(isCustodyTicket
+						? {
+								clientOpId: completeClientOpId,
+								...(completeOutcome === 'RETIRED'
+									? { decisionRef: completeDecisionRef.trim() }
+									: {})
+							}
+						: {})
 				})
 			});
 			const data = await res.json();
 			if (!res.ok) {
 				errorMsg = data?.error?.message || 'Gagal menyelesaikan tiket perbaikan.';
+				if (res.status === 409) {
+					completeClientOpId = crypto.randomUUID();
+				}
 				return;
 			}
-			successMsg = `Tiket perbaikan ${data.ticket.asset.code} diselesaikan (${MaintenanceOutcomeLabels[completeOutcome]}).`;
+			successMsg =
+				isCustodyTicket && completeOutcome === 'REPAIRED'
+					? `Tiket servis ${data.ticket.asset.code} selesai; barang kembali ke status Dialokasikan Tetap (Siap Serah Ulang ke Karyawan).`
+					: `Tiket perbaikan ${data.ticket.asset.code} diselesaikan (${MaintenanceOutcomeLabels[completeOutcome]}).`;
 			activeCompleteId = null;
 			await loadData();
 		} finally {
@@ -522,6 +610,16 @@
 								<span class="rounded-md border border-slate-200 px-2 py-0.5 text-xs text-slate-600">
 									Status Barang: <strong>{AssetStatusLabels[t.asset.status]}</strong>
 								</span>
+								{#if t.custodySummary}
+									<a
+										href={`/admin/custody/${t.custodySummary.id}`}
+										class="rounded-md bg-teal-100 px-2 py-0.5 text-xs font-semibold text-teal-900 hover:bg-teal-200"
+									>
+										Custody: {t.custodySummary.employee?.name ?? 'Karyawan'} ({CustodyStateLabels[
+											t.custodySummary.state
+										]})
+									</a>
+								{/if}
 							</div>
 							<div class="mt-1 text-xs text-slate-500">
 								Dibuka oleh <strong>{t.openedBy.name}</strong> pada
@@ -628,7 +726,7 @@
 						/>{/if}
 					{#if activeStartId === t.id}
 						<form
-							onsubmit={(ev) => handleStartSubmit(ev, t.id)}
+							onsubmit={(ev) => handleStartSubmit(ev, t)}
 							class="space-y-3 rounded-xl border border-slate-300 bg-slate-50 p-4"
 						>
 							<div class="text-sm font-bold text-slate-900">
@@ -641,6 +739,34 @@
 									<strong>Perhatian (BR-22):</strong> Barang ini masih berstatus
 									<strong>{AssetStatusLabels[t.asset.status]}</strong>. Pengerjaan perbaikan baru
 									dapat dimulai setelah barang dikembalikan.
+								</div>
+							{:else if t.asset.status === 'ASSIGNED'}
+								<div
+									class="space-y-2.5 rounded-lg border border-teal-300 bg-teal-50 p-3 text-xs text-teal-950"
+								>
+									<div>
+										<strong>Servis Sementara Aset Custody:</strong> Barang ini sedang dialokasikan
+										tetap kepada <strong>{startCustodyHolderLabel || 'karyawan'}</strong>. Custody
+										tetap aktif (`IN_SERVICE`) dan wajib melampirkan foto kamera penerimaan oleh IT.
+									</div>
+									<CustodyCamera
+										purpose="CUSTODY_SERVICE_IN"
+										actionLabel="TERIMA SERVIS CUSTODY"
+										buttonLabel="Buka Kamera Bukti Terima Servis (Wajib)"
+										asset={{ code: t.asset.code, name: t.asset.name }}
+										capturedEvidenceId={startServiceInEvidenceId}
+										oncaptured={({ evidenceId, locationId }) => {
+											startServiceInEvidenceId = evidenceId;
+											startServiceInLocationId = locationId;
+										}}
+									/>
+									<input
+										type="text"
+										maxlength="1000"
+										bind:value={startServiceInNote}
+										placeholder="Catatan kondisi penerimaan servis (opsional)..."
+										class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+									/>
 								</div>
 							{/if}
 							<div class="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -725,7 +851,7 @@
 
 					{#if activeCompleteId === t.id}
 						<form
-							onsubmit={(ev) => handleCompleteSubmit(ev, t.id)}
+							onsubmit={(ev) => handleCompleteSubmit(ev, t)}
 							class="space-y-3 rounded-xl border border-emerald-300 bg-emerald-50/60 p-4"
 						>
 							<div class="text-sm font-bold text-slate-900">
@@ -741,7 +867,11 @@
 										bind:value={completeOutcome}
 										class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
 									>
-										<option value="REPAIRED">Selesai Diperbaiki → Kembali Tersedia</option>
+										<option value="REPAIRED">
+											{t.assignmentId
+												? 'Selesai Diperbaiki → Kembali ke Custody (Siap Serah Ulang)'
+												: 'Selesai Diperbaiki → Kembali Tersedia'}
+										</option>
 										<option value="RETIRED">Tidak Layak Pakai → Afkir (RETIRED)</option>
 									</select>
 								</div>
@@ -775,6 +905,24 @@
 									class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
 								></textarea>
 							</div>
+							{#if t.assignmentId && completeOutcome === 'RETIRED'}
+								<div>
+									<label for={`cdr-${t.id}`} class="block text-xs font-semibold text-red-900">
+										Nomor Referensi Keputusan Afkir Custody (Wajib — Menutup Alokasi Tetap Tanpa
+										BAST-K)
+									</label>
+									<input
+										id={`cdr-${t.id}`}
+										type="text"
+										required
+										minlength="3"
+										maxlength="160"
+										bind:value={completeDecisionRef}
+										placeholder="Mis. SK-AFKIR-IT-2026-012"
+										class="mt-1 w-full rounded-lg border border-red-300 bg-white px-3 py-2 text-sm"
+									/>
+								</div>
+							{/if}
 							<div class="flex justify-end gap-2">
 								<button
 									type="button"

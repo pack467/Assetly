@@ -443,7 +443,13 @@
 											{u.hasTotp ? 'Aktif' : '-'}
 										</td>
 										<td class="px-4 py-3 text-slate-700">{u.activeSessionCount}</td>
-										<td class="px-4 py-3 text-right space-x-3">
+										<td class="px-4 py-3 text-right space-x-3 whitespace-nowrap">
+											<a
+												href={`/admin/employees/${u.id}`}
+												class="text-xs font-semibold text-teal-800 underline hover:text-teal-950"
+											>
+												Profil &amp; Custody
+											</a>
 											<button
 												type="button"
 												onclick={() => openSessions(u)}

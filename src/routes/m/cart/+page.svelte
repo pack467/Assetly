@@ -15,6 +15,7 @@
 	import { acquireSingleGpsPosition } from '$lib/client/geolocation';
 	import { findCachedAssetByCodeOrQr, getOfflineQueueStorage } from '$lib/client/offlineQueue';
 	import { syncPendingOperations } from '$lib/client/syncManager';
+	import { AssetStatusLabels, type AssetStatusKey } from '$lib/shared/enums';
 	import {
 		computeCompressedDimensions,
 		DEFAULT_JPEG_QUALITY,
@@ -183,7 +184,9 @@
 			}
 
 			if (resolvedAsset.status !== 'AVAILABLE') {
-				errorMsg = `Barang ${resolvedAsset.code} tidak tersedia untuk dipinjam (status: ${resolvedAsset.status}).`;
+				const statusLabel =
+					AssetStatusLabels[resolvedAsset.status as AssetStatusKey] ?? resolvedAsset.status;
+				errorMsg = `Barang ${resolvedAsset.code} tidak tersedia untuk dipinjam (status: ${statusLabel}).`;
 				return;
 			}
 
