@@ -1,6 +1,6 @@
 # Tahap 2C — Siklus karyawan, lisensi & kepatuhan rutin
 
-**Status — DISETUJUI (keputusan K1–K6 dikonfirmasi penuh).** Milestone **2C-1 selesai** (238/238 tes lulus). Milestone **2C-2 selesai** untuk lisensi dan kontrak. Milestone 2C-3 dan 2C-4 belum dikerjakan.
+**Status — DISETUJUI (keputusan K1–K6 dikonfirmasi penuh).** Milestone **2C-1 selesai** (238/238 tes lulus). Milestone **2C-2 selesai** untuk lisensi dan kontrak. Milestone **2C-3 selesai** untuk matriks akses, IT Clearance dan bukti CLR. Milestone 2C-4 belum dikerjakan.
 
 Acuan utama ialah [PROJECT_SPEC](../PROJECT_SPEC.md) §0, 3.2, 4.4, 5–6, 9, 11–13 dan 15, [fitur tambahan](FITUR_TAMBAHAN_IT_SUPPORT.md) §2.5, 2.6, 2.10, 2.11, 2.17, 3–5, [asumsi](ASSUMPTIONS.md) dan [kontrak 2B](PLAN_STAGE_2B.md). Aturan bisnis §6 didahulukan. Persetujuan K1 diperlukan untuk menambah transisi yang saat ini belum diizinkan §5.3. Di awal implementasi, selaraskan spesifikasi dan asumsi dengan keputusan yang disetujui.
 
@@ -276,6 +276,8 @@ Setiap milestone mencakup Prisma dan SQL aditif, service, policy, DTO, API, UI, 
 - **Regresi** — jam WIB tepat sebelum/sesudah tengah malam, H-31/30/15/14/8/7/1/0/+1, tahun kabisat, startup terlambat, renewal, kanal kosong, kegagalan sementara dan batas percobaan. Pastikan WARRANTY_EXPIRY dan LOW_STOCK tetap terisolasi hingga audit dan pengiriman.
 
 ### 2C-3 — Akses kerja dan IT Clearance
+
+**Implementasi** — `20261217234500_stage_2c3_clearance`. Akses dan kasus menggunakan Operation2C. Checklist OPEN memakai REPEATABLE READ, sedangkan finalisasi memakai READ COMMITTED dengan penguncian L0 → L1 → L2 → L3. Tidak ada perubahan baris aset dalam finalisasi. Endpoint pencabutan semua sesi tersedia terpisah dari finalisasi. Lihat [SOP](SOP_PENGGUNA.md), [deployment](DEPLOY.md) dan [tes 2C-3](../tests/stage2c3.spec.ts).
 
 **Bergantung pada 2C-1 dan 2C-2. Diterima bila** satu penghalang pada kelompok mana pun menggagalkan finalisasi. Nol pada seluruh kelompok menghasilkan satu bukti HRD, resign mencabut semua sesi, mutasi mengubah departemen dan mempertahankan akun aktif. Tidak ada perubahan sumber kewajiban secara diam-diam.
 
