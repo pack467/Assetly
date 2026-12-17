@@ -8,10 +8,33 @@ export const AssetStatusLabels = {
 	AVAILABLE: 'Tersedia',
 	PENDING_APPROVAL: 'Menunggu persetujuan',
 	BORROWED: 'Dipinjam',
+	ASSIGNED: 'Dialokasikan Tetap',
 	DAMAGED: 'Rusak',
 	IN_MAINTENANCE: 'Dalam perbaikan',
 	LOST: 'Hilang',
 	RETIRED: 'Afkir'
+} as const;
+
+export const CustodyStateLabels = {
+	WITH_EMPLOYEE: 'Dipegang Karyawan',
+	IN_SERVICE: 'Sedang Diservis IT',
+	READY_FOR_HANDOFF: 'Selesai Servis (Siap Serah Ulang)',
+	CLOSED: 'Ditutup'
+} as const;
+
+export const CustodyEndLabels = {
+	RETURNED: 'Dikembalikan Fisik',
+	LOST: 'Hilang (Keputusan Admin)',
+	RETIRED: 'Afkir (Keputusan Admin)'
+} as const;
+
+export const CustodyEventKindLabels = {
+	ISSUE: 'Serah Awal (BAST-S)',
+	RETURN: 'Penarikan / Pengembalian (BAST-K)',
+	SERVICE_IN: 'Diterima IT untuk Servis',
+	SERVICE_OUT: 'Diserahkan Ulang Pascaservis',
+	LOST: 'Penutupan Kehilangan',
+	RETIRED: 'Penutupan Afkir'
 } as const;
 
 export const RiskLevelLabels = {
@@ -104,19 +127,21 @@ export type AssetStatusKey = keyof typeof AssetStatusLabels;
 export type AdminSpecialAssetStatusKey = 'LOST' | 'RETIRED' | 'AVAILABLE';
 
 const ALLOWED_ASSET_TRANSITIONS: Record<AssetStatusKey, readonly AssetStatusKey[]> = {
-	AVAILABLE: ['PENDING_APPROVAL', 'BORROWED', 'IN_MAINTENANCE', 'LOST'],
+	AVAILABLE: ['PENDING_APPROVAL', 'BORROWED', 'ASSIGNED', 'IN_MAINTENANCE', 'LOST'],
 	PENDING_APPROVAL: ['BORROWED', 'AVAILABLE'],
 	BORROWED: ['AVAILABLE', 'DAMAGED', 'LOST'],
+	ASSIGNED: ['AVAILABLE', 'DAMAGED', 'IN_MAINTENANCE', 'LOST'],
 	DAMAGED: ['IN_MAINTENANCE', 'AVAILABLE', 'RETIRED', 'LOST'],
-	IN_MAINTENANCE: ['AVAILABLE', 'RETIRED'],
+	IN_MAINTENANCE: ['AVAILABLE', 'ASSIGNED', 'RETIRED'],
 	LOST: ['AVAILABLE'],
 	RETIRED: []
 };
 
 /**
- * Transisi status khusus manual oleh Admin melalui endpoint POST /api/v1/assets/{id}/status (Bagian 5.3 & K-04).
+ * Transisi status khusus manual oleh Admin melalui endpoint POST /api/v1/assets/{id}/status (Bagian 5.3, K-04, & 2C K1).
  * Transisi BORROWED -> AVAILABLE wajib melalui pengembalian berfoto (returnLoanItem),
- * dan PENDING_APPROVAL -> AVAILABLE wajib melalui penolakan persetujuan (rejectLoan).
+ * PENDING_APPROVAL -> AVAILABLE wajib melalui penolakan persetujuan (rejectLoan),
+ * dan ASSIGNED wajib melalui alur custody resmi (return / lost / maintenance) tanpa bypass.
  */
 const ALLOWED_ADMIN_SPECIAL_STATUS_TRANSITIONS: Record<
 	AssetStatusKey,
@@ -125,6 +150,7 @@ const ALLOWED_ADMIN_SPECIAL_STATUS_TRANSITIONS: Record<
 	AVAILABLE: ['LOST'],
 	PENDING_APPROVAL: [],
 	BORROWED: ['LOST'],
+	ASSIGNED: [],
 	DAMAGED: ['AVAILABLE', 'RETIRED', 'LOST'],
 	IN_MAINTENANCE: ['AVAILABLE', 'RETIRED'],
 	LOST: ['AVAILABLE'],

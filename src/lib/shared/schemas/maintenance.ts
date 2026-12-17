@@ -53,7 +53,14 @@ export const startMaintenanceTicketSchema = z
 		claimType: claimType.nullish(),
 		rmaNumber: label.nullish(),
 		sentToVendorAt: z.string().trim().min(8).nullish(),
-		expectedDoneAt: z.string().trim().min(8).nullish()
+		expectedDoneAt: z.string().trim().min(8).nullish(),
+		assignmentId: z.string().uuid('ID custody tidak valid.').nullish(),
+		serviceInEvidenceId: z.string().uuid('ID bukti foto penerimaan servis tidak valid.').nullish(),
+		serviceInLocationId: z.string().uuid('Lokasi tidak valid.').nullish(),
+		serviceInCondition: z.enum(['NORMAL', 'DAMAGED']).nullish(),
+		serviceInDamageEvidenceId: z.string().uuid('ID foto detail kerusakan tidak valid.').nullish(),
+		serviceInNote: z.string().trim().max(1000).nullish(),
+		clientOpId: z.string().trim().min(4).max(160).nullish()
 	})
 	.refine((v) => v.handler !== 'VENDOR' || (v.vendorId && v.claimType), {
 		message: 'Pilih vendor aktif dan jenis klaim.'
@@ -97,5 +104,13 @@ export const completeMaintenanceTicketSchema = z.object({
 		.string()
 		.trim()
 		.min(3, 'Catatan hasil perbaikan dan uji fungsi wajib diisi minimal 3 karakter.')
-		.max(2000)
+		.max(2000),
+	decisionRef: z
+		.string()
+		.trim()
+		.min(3, 'Referensi keputusan afkir wajib diisi minimal 3 karakter.')
+		.max(160)
+		.regex(/^[^\r\n]+$/, 'Referensi keputusan tidak boleh memuat baris baru.')
+		.nullish(),
+	clientOpId: z.string().trim().min(4).max(160).nullish()
 });

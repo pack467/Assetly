@@ -1,4 +1,4 @@
-import { stripVaultFields, vaultKeys } from '$lib/server/vaultRedaction';
+import { stage2cPrivateErrorKeys, stripVaultFields, vaultKeys } from '$lib/server/vaultRedaction';
 import { Prisma } from '@prisma/client';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { sha256Hex } from '$lib/shared/sha256';
@@ -86,7 +86,24 @@ const internalKeys = new Set<string>([
 	'supplier',
 	'vendor',
 	'serviceContact',
-	'profile'
+	'profile',
+	...stage2cPrivateErrorKeys,
+	'assignment',
+	'assignmentId',
+	'custodyAssignment',
+	'activeAssignment',
+	'decisionRef',
+	'seatLimit',
+	'renewalVersion',
+	'pmTemplates',
+	'pmSchedules',
+	'pmOccurrences',
+	'pmExecutions',
+	'pmResults',
+	'pmEscalations',
+	'knowledgeCategories',
+	'knowledgeArticles',
+	'knowledgeAttachments'
 ]);
 
 export function pickFields(value: Record<string, unknown>, keys: readonly string[]) {
@@ -189,7 +206,7 @@ export function mapEvidenceDto<T extends Record<string, unknown> | null | undefi
 	}
 
 	if (isAdmin(actor)) {
-		return evidence;
+		return stripForbiddenKeysDeep(actor, evidence);
 	}
 
 	const clone: Record<string, unknown> = { ...evidence };
@@ -395,27 +412,27 @@ export function mapLoanRecordDto<T extends Record<string, unknown> | null | unde
 		});
 	}
 
-	return clone as T;
+	return stripForbiddenKeysDeep(actor, clone) as T;
 }
 
 export function mapLoanListResponseDto<T extends { items: Array<Record<string, unknown>> }>(
 	actor: PolicyUser | null | undefined,
 	payload: T
 ): T {
-	return {
+	return stripForbiddenKeysDeep(actor, {
 		...payload,
 		items: payload.items.map((item) => mapLoanRecordDto(actor, item))
-	};
+	});
 }
 
 export function mapLoanSingleResponseDto<T extends { loan: Record<string, unknown> }>(
 	actor: PolicyUser | null | undefined,
 	payload: T
 ): T {
-	return {
+	return stripForbiddenKeysDeep(actor, {
 		...payload,
 		loan: mapLoanRecordDto(actor, payload.loan)
-	};
+	});
 }
 
 export function mapReturnLoanItemResponseDto<
@@ -455,27 +472,27 @@ export function mapHandoverRecordDto<T extends Record<string, unknown> | null | 
 		clone.loan = mapLoanRecordDto(actor, clone.loan as Record<string, unknown>);
 	}
 
-	return clone as T;
+	return stripForbiddenKeysDeep(actor, clone) as T;
 }
 
 export function mapHandoverListResponseDto<T extends { items: Array<Record<string, unknown>> }>(
 	actor: PolicyUser | null | undefined,
 	payload: T
 ): T {
-	return {
+	return stripForbiddenKeysDeep(actor, {
 		...payload,
 		items: payload.items.map((item) => mapHandoverRecordDto(actor, item))
-	};
+	});
 }
 
 export function mapHandoverSingleResponseDto<T extends { handover: Record<string, unknown> }>(
 	actor: PolicyUser | null | undefined,
 	payload: T
 ): T {
-	return {
+	return stripForbiddenKeysDeep(actor, {
 		...payload,
 		handover: mapHandoverRecordDto(actor, payload.handover)
-	};
+	});
 }
 
 export function mapShiftListResponseDto<T>(actor: PolicyUser | null | undefined, payload: T): T {
@@ -585,7 +602,26 @@ export function mapMaintenanceTicketRecordDto<T extends Record<string, unknown> 
 		clone.sourceLoanItem = itemClone;
 	}
 
-	return stripForbiddenKeysDeep(actor, clone) as T;
+	const cleaned = stripForbiddenKeysDeep(actor, clone) as Record<string, unknown>;
+	if ('assignmentId' in ticket) {
+		cleaned.assignmentId = typeof ticket.assignmentId === 'string' ? ticket.assignmentId : null;
+	}
+	if (ticket.assignment && typeof ticket.assignment === 'object') {
+		const rawAsg = ticket.assignment as Record<string, unknown>;
+		const rawEmp =
+			rawAsg.employee && typeof rawAsg.employee === 'object'
+				? (rawAsg.employee as Record<string, unknown>)
+				: null;
+		cleaned.custodySummary = stripVaultFields({
+			id: rawAsg.id,
+			state: rawAsg.state,
+			assignedAt: rawAsg.assignedAt,
+			employee: rawEmp
+				? pickFields(rawEmp, ['id', 'name', 'email', 'employeeCode', 'jobTitle'])
+				: null
+		});
+	}
+	return cleaned as T;
 }
 
 export function mapMaintenanceTicketListResponseDto<
@@ -833,4 +869,194 @@ export function mapOutageSingleResponseDto<T extends { outage: Record<string, un
 		outage: mapOutageRecordDto(actor, payload.outage)
 	};
 	return stripForbiddenKeysDeep(actor, stripPrivateHelpdeskDataDeep(actor, mapped));
+}
+
+export function mapEmployeeRecordDto(
+	actor: PolicyUser | null | undefined,
+	row: Record<string, unknown>
+) {
+	assertCan(actor, 'employee:read');
+	const base = pickFields(row, [
+		'id',
+		'name',
+		'email',
+		'role',
+		'isActive',
+		'employeeCode',
+		'jobTitle',
+		'departmentId',
+		'createdAt',
+		'updatedAt',
+		'activeCustodyCount'
+	]);
+	if (row.department && typeof row.department === 'object') {
+		base.department = pickFields(row.department as Record<string, unknown>, [
+			'id',
+			'code',
+			'name',
+			'isActive'
+		]);
+	} else if ('department' in row) {
+		base.department = null;
+	}
+	return stripVaultFields(base);
+}
+
+export function mapCustodyDocumentSummaryDto(
+	actor: PolicyUser | null | undefined,
+	doc: Record<string, unknown> | null | undefined
+) {
+	assertCan(actor, 'custody:read');
+	if (!doc || typeof doc !== 'object') return null;
+	return stripVaultFields(
+		pickFields(doc, ['id', 'eventId', 'documentNo', 'issuedAt', 'issuedById', 'templateVersion'])
+	);
+}
+
+export function mapCustodyEventDto(
+	actor: PolicyUser | null | undefined,
+	ev: Record<string, unknown>
+) {
+	assertCan(actor, 'custody:read');
+	const out = pickFields(ev, [
+		'id',
+		'assignmentId',
+		'kind',
+		'actorId',
+		'occurredAt',
+		'locationId',
+		'ticketId',
+		'condition',
+		'note',
+		'decisionRef',
+		'accessories',
+		'evidenceId',
+		'damageEvidenceId',
+		'evidenceSignedUrl',
+		'damageSignedUrl'
+	]);
+	if (ev.actor && typeof ev.actor === 'object') {
+		out.actor = pickFields(ev.actor as Record<string, unknown>, ['id', 'name', 'email', 'role']);
+	}
+	if (ev.location && typeof ev.location === 'object') {
+		out.location = pickFields(ev.location as Record<string, unknown>, ['id', 'name']);
+	}
+	if ('document' in ev) {
+		out.document = mapCustodyDocumentSummaryDto(
+			actor,
+			ev.document as Record<string, unknown> | null | undefined
+		);
+	}
+	return stripVaultFields(out);
+}
+
+export function mapCustodyAssignmentDto(
+	actor: PolicyUser | null | undefined,
+	row: Record<string, unknown>
+) {
+	assertCan(actor, 'custody:read');
+	const out = pickFields(row, [
+		'id',
+		'assetId',
+		'employeeId',
+		'assignedById',
+		'assignedAt',
+		'state',
+		'endedAt',
+		'endedById',
+		'endReason',
+		'version',
+		'createdAt',
+		'updatedAt'
+	]);
+	if (row.asset && typeof row.asset === 'object') {
+		const rawAsset = row.asset as Record<string, unknown>;
+		out.asset = {
+			...pickFields(rawAsset, [
+				'id',
+				'code',
+				'name',
+				'serialNumber',
+				'status',
+				'version',
+				'categoryId',
+				'homeLocationId'
+			]),
+			...(rawAsset.category && typeof rawAsset.category === 'object'
+				? {
+						category: pickFields(rawAsset.category as Record<string, unknown>, ['id', 'name'])
+					}
+				: {}),
+			...(rawAsset.homeLocation && typeof rawAsset.homeLocation === 'object'
+				? {
+						homeLocation: pickFields(rawAsset.homeLocation as Record<string, unknown>, [
+							'id',
+							'name'
+						])
+					}
+				: {})
+		};
+	}
+	if (row.employee && typeof row.employee === 'object') {
+		const rawEmp = row.employee as Record<string, unknown>;
+		out.employee = {
+			...pickFields(rawEmp, [
+				'id',
+				'name',
+				'email',
+				'role',
+				'isActive',
+				'employeeCode',
+				'jobTitle',
+				'departmentId'
+			]),
+			...(rawEmp.department && typeof rawEmp.department === 'object'
+				? {
+						department: pickFields(rawEmp.department as Record<string, unknown>, [
+							'id',
+							'code',
+							'name',
+							'isActive'
+						])
+					}
+				: {})
+		};
+	}
+	if (row.assignedBy && typeof row.assignedBy === 'object') {
+		out.assignedBy = pickFields(row.assignedBy as Record<string, unknown>, ['id', 'name', 'email']);
+	}
+	if (row.endedBy && typeof row.endedBy === 'object') {
+		out.endedBy = pickFields(row.endedBy as Record<string, unknown>, ['id', 'name', 'email']);
+	}
+	if (Array.isArray(row.events)) {
+		out.events = row.events.map((ev) => mapCustodyEventDto(actor, ev as Record<string, unknown>));
+	}
+	if (Array.isArray(row.maintenanceTickets)) {
+		out.maintenanceTickets = row.maintenanceTickets.map((t) =>
+			pickFields(t as Record<string, unknown>, [
+				'id',
+				'kind',
+				'status',
+				'handler',
+				'vendorName',
+				'problem',
+				'outcome',
+				'openedAt',
+				'completedAt'
+			])
+		);
+	}
+	if ('issueDocument' in row) {
+		out.issueDocument = mapCustodyDocumentSummaryDto(
+			actor,
+			row.issueDocument as Record<string, unknown> | null | undefined
+		);
+	}
+	if ('returnDocument' in row) {
+		out.returnDocument = mapCustodyDocumentSummaryDto(
+			actor,
+			row.returnDocument as Record<string, unknown> | null | undefined
+		);
+	}
+	return stripVaultFields(out);
 }

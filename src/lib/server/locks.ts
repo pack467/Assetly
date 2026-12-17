@@ -14,6 +14,9 @@ type LockNamespace =
 	| 'consumable'
 	| 'subnet'
 	| 'asset_secret'
+	| 'custody'
+	| 'account'
+	| 'license'
 	| 'evidence';
 type TrackedNamespace = LockNamespace | 'asset_row';
 
@@ -28,6 +31,9 @@ const LOCK_LEVEL_BY_NAMESPACE: Record<TrackedNamespace, number> = {
 	consumable: 3,
 	subnet: 3,
 	asset_secret: 3,
+	custody: 3,
+	account: 3,
+	license: 3,
 	evidence: 4,
 	asset_row: 5
 };
@@ -43,6 +49,9 @@ const NAMESPACE_TIEBREAKER: Record<TrackedNamespace, number> = {
 	consumable: 34,
 	subnet: 35,
 	asset_secret: 36,
+	custody: 37,
+	account: 38,
+	license: 39,
 	evidence: 40,
 	asset_row: 50
 };
@@ -120,7 +129,7 @@ export function trackAssetRowLockInTest(tx: DbTx, assetId: string): void {
  *   L0: sync_op     (lockSyncOp)
  *   L1: guard       (lockGlobalGuard)
  *   L2: user        (lockUsers — selalu diurutkan userId ASC)
- *   L3: shift_user  (lockShiftForUser) / loan (lockLoan) / ticket / master / consumable / subnet / asset_secret
+ *   L3: shift_user (30) -> loan (31) -> ticket (32) -> master (33) -> consumable (34) -> subnet (35) -> asset_secret (36) -> custody (37) -> account (38) -> license (39)
  *   L4: evidence    (lockEvidences — selalu diurutkan evidenceId ASC)
  *   L5: row lock Asset melalui updateMany berurutan assetId ASC
  *
@@ -191,6 +200,27 @@ export async function lockMasters(tx: DbTx, keys: Iterable<string>) {
 
 export async function lockAssetSecret(tx: DbTx, assetId: string) {
 	await acquireAdvisoryXactLock(tx, 'asset_secret', assetId.trim());
+}
+
+/** L3: Kunci mutasi custody alokasi tetap per assetId dalam urutan kanonis ASC (tiebreaker 37). */
+export async function lockCustodies(tx: DbTx, assetIds: Iterable<string>): Promise<void> {
+	for (const id of uniqueSortedKeys(assetIds)) {
+		await acquireAdvisoryXactLock(tx, 'custody', id);
+	}
+}
+
+/** L3: Kunci mutasi akses akun karyawan per kunci sistem+identitas ternormalisasi ASC (tiebreaker 38). */
+export async function lockAccountKeys(tx: DbTx, accountKeys: Iterable<string>): Promise<void> {
+	for (const key of uniqueSortedKeys(accountKeys)) {
+		await acquireAdvisoryXactLock(tx, 'account', key);
+	}
+}
+
+/** L3: Kunci mutasi kontrak lisensi & seat per contractId ASC (tiebreaker 39). */
+export async function lockContracts(tx: DbTx, contractIds: Iterable<string>): Promise<void> {
+	for (const id of uniqueSortedKeys(contractIds)) {
+		await acquireAdvisoryXactLock(tx, 'license', id);
+	}
 }
 
 /** L4: Kunci satu atau beberapa foto bukti (Evidence) dalam urutan kanonis evidenceId ASC. */

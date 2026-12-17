@@ -633,6 +633,7 @@ model SyncOperation {
 | `AssetStatus.AVAILABLE`                                                   | Tersedia                                                      |
 | `AssetStatus.PENDING_APPROVAL`                                            | Menunggu persetujuan                                          |
 | `AssetStatus.BORROWED`                                                    | Dipinjam                                                      |
+| `AssetStatus.ASSIGNED`                                                    | Dialokasikan Tetap (Tahap 2C — K1)                            |
 | `AssetStatus.DAMAGED`                                                     | Rusak                                                         |
 | `AssetStatus.IN_MAINTENANCE`                                              | Dalam perbaikan                                               |
 | `AssetStatus.LOST`                                                        | Hilang                                                        |
@@ -644,23 +645,29 @@ model SyncOperation {
 
 ### 5.3 Mesin status barang (`AssetStatus`)
 
-| Dari                                 | Ke                 | Pemicu                                                   | Siapa              | Syarat                          |
-| ------------------------------------ | ------------------ | -------------------------------------------------------- | ------------------ | ------------------------------- |
-| `AVAILABLE`                          | `PENDING_APPROVAL` | Peminjaman dibuat untuk kategori yang `requiresApproval` | Sistem             |                                 |
-| `AVAILABLE`                          | `BORROWED`         | Peminjaman dibuat (tanpa persetujuan)                    | Sistem             | Lolos semua validasi Bagian 6   |
-| `PENDING_APPROVAL`                   | `BORROWED`         | Peminjaman disetujui                                     | `ADMIN`            |                                 |
-| `PENDING_APPROVAL`                   | `AVAILABLE`        | Ditolak atau dibatalkan                                  | `ADMIN` / peminjam | Alasan wajib bila ditolak       |
-| `BORROWED`                           | `AVAILABLE`        | Dikembalikan, kondisi normal                             | Sistem             | Foto kembali ada                |
-| `BORROWED`                           | `DAMAGED`          | Dikembalikan dengan kondisi rusak                        | Sistem             | Catatan kerusakan + foto detail |
-| `DAMAGED`                            | `IN_MAINTENANCE`   | Tiket perbaikan dimulai                                  | `ADMIN`            | Tiket `IN_PROGRESS`             |
-| `DAMAGED`                            | `AVAILABLE`        | Admin memutuskan tidak perlu perbaikan                   | `ADMIN`            | Catatan alasan                  |
-| `DAMAGED`                            | `RETIRED`          | Tidak layak diperbaiki                                   | `ADMIN`            |                                 |
-| `AVAILABLE`                          | `IN_MAINTENANCE`   | Perawatan berkala / perbaikan dimulai                    | `ADMIN`            | Tiket `IN_PROGRESS`             |
-| `IN_MAINTENANCE`                     | `AVAILABLE`        | Tiket selesai, `outcome = REPAIRED`                      | `ADMIN`            | Catat biaya + hasil uji         |
-| `IN_MAINTENANCE`                     | `RETIRED`          | Tiket selesai, `outcome = RETIRED`                       | `ADMIN`            |                                 |
-| `BORROWED` / `AVAILABLE` / `DAMAGED` | `LOST`             | Penelusuran gagal                                        | `ADMIN`            | Catatan wajib                   |
-| `LOST`                               | `AVAILABLE`        | Barang ditemukan                                         | `ADMIN`            | Catatan wajib                   |
-| `RETIRED`                            | (tidak ada)        | Status akhir                                             |                    |                                 |
+| Dari                                 | Ke                 | Pemicu                                                   | Siapa              | Syarat                                          |
+| ------------------------------------ | ------------------ | -------------------------------------------------------- | ------------------ | ----------------------------------------------- |
+| `AVAILABLE`                          | `PENDING_APPROVAL` | Peminjaman dibuat untuk kategori yang `requiresApproval` | Sistem             |                                                 |
+| `AVAILABLE`                          | `BORROWED`         | Peminjaman dibuat (tanpa persetujuan)                    | Sistem             | Lolos semua validasi Bagian 6                   |
+| `PENDING_APPROVAL`                   | `BORROWED`         | Peminjaman disetujui                                     | `ADMIN`            |                                                 |
+| `PENDING_APPROVAL`                   | `AVAILABLE`        | Ditolak atau dibatalkan                                  | `ADMIN` / peminjam | Alasan wajib bila ditolak                       |
+| `BORROWED`                           | `AVAILABLE`        | Dikembalikan, kondisi normal                             | Sistem             | Foto kembali ada                                |
+| `BORROWED`                           | `DAMAGED`          | Dikembalikan dengan kondisi rusak                        | Sistem             | Catatan kerusakan + foto detail                 |
+| `DAMAGED`                            | `IN_MAINTENANCE`   | Tiket perbaikan dimulai                                  | `ADMIN`            | Tiket `IN_PROGRESS`                             |
+| `DAMAGED`                            | `AVAILABLE`        | Admin memutuskan tidak perlu perbaikan                   | `ADMIN`            | Catatan alasan                                  |
+| `DAMAGED`                            | `RETIRED`          | Tidak layak diperbaiki                                   | `ADMIN`            |                                                 |
+| `AVAILABLE`                          | `IN_MAINTENANCE`   | Perawatan berkala / perbaikan dimulai                    | `ADMIN`            | Tiket `IN_PROGRESS`                             |
+| `IN_MAINTENANCE`                     | `AVAILABLE`        | Tiket selesai, `outcome = REPAIRED`                      | `ADMIN`            | Catat biaya + hasil uji                         |
+| `IN_MAINTENANCE`                     | `RETIRED`          | Tiket selesai, `outcome = RETIRED`                       | `ADMIN`            |                                                 |
+| `BORROWED` / `AVAILABLE` / `DAMAGED` | `LOST`             | Penelusuran gagal                                        | `ADMIN`            | Catatan wajib                                   |
+| `LOST`                               | `AVAILABLE`        | Barang ditemukan                                         | `ADMIN`            | Catatan wajib                                   |
+| `AVAILABLE`                          | `ASSIGNED`         | Serah alokasi tetap karyawan (`AssetAssignment` ISSUE)   | `ADMIN`            | Profil lengkap + foto + BAST-S                  |
+| `ASSIGNED`                           | `AVAILABLE`        | Penarikan fisik alokasi tetap kondisi normal             | `ADMIN`            | Foto kembali + kelengkapan + BAST-K             |
+| `ASSIGNED`                           | `DAMAGED`          | Penarikan fisik alokasi tetap kondisi rusak              | `ADMIN`            | Foto kembali & kerusakan + BAST-K               |
+| `ASSIGNED`                           | `IN_MAINTENANCE`   | Penerimaan servis sementara atas aset custody            | `ADMIN`            | Tiket `IN_PROGRESS` + foto `CUSTODY_SERVICE_IN` |
+| `IN_MAINTENANCE`                     | `ASSIGNED`         | Servis aset custody selesai (`outcome = REPAIRED`)       | `ADMIN`            | Custody ke `READY_FOR_HANDOFF` (K1)             |
+| `ASSIGNED`                           | `LOST`             | Kehilangan aset custody terverifikasi                    | `ADMIN`            | `decisionRef` wajib, tanpa BAST-K               |
+| `RETIRED`                            | (tidak ada)        | Status akhir                                             |                    |                                                 |
 
 Transisi yang tidak ada di tabel ini **ditolak** server dengan error `INVALID_STATUS_TRANSITION`.
 

@@ -38,6 +38,15 @@ export type PolicyAction =
 	| 'ipam:manage'
 	| 'gate_pass:issue'
 	| 'gate_pass:document'
+	| 'employee:read'
+	| 'employee:manage'
+	| 'custody:read'
+	| 'custody:issue'
+	| 'custody:return'
+	| 'custody:service'
+	| 'custody:document'
+	| 'evidence2c:upload'
+	| 'evidence2c:read'
 	| 'maintenance:manage'
 	| 'maintenance:read'
 	| 'handover:document'
@@ -66,7 +75,18 @@ export interface PolicyResource {
 	userId?: string;
 	requesterId?: string | null;
 	handledByOfficer?: boolean;
+	purpose?: string;
+	uploaderId?: string | null;
+	canReadPm?: boolean;
 }
+
+const CUSTODY_EVIDENCE_PURPOSES = new Set<string>([
+	'CUSTODY_ISSUE',
+	'CUSTODY_RETURN',
+	'CUSTODY_SERVICE_IN',
+	'CUSTODY_SERVICE_OUT',
+	'CUSTODY_DAMAGE'
+]);
 
 /**
  * Fungsi kebijakan otorisasi terpusat sesuai Bagian 3.2 PROJECT_SPEC.md.
@@ -102,7 +122,42 @@ export function can(
 		case 'asset_secret:metadata':
 		case 'asset_secret:write':
 		case 'asset_secret:reveal':
+		case 'employee:read':
+		case 'employee:manage':
+		case 'custody:read':
+		case 'custody:issue':
+		case 'custody:return':
+		case 'custody:service':
+		case 'custody:document':
 			return role === 'ADMIN' && user.isActive === true;
+
+		case 'evidence2c:upload': {
+			if (user.isActive !== true || !resource?.purpose) return false;
+			if (CUSTODY_EVIDENCE_PURPOSES.has(resource.purpose)) {
+				return role === 'ADMIN';
+			}
+			if (resource.purpose === 'PM_EXECUTION') {
+				return role === 'ADMIN' || role === 'OFFICER';
+			}
+			return false;
+		}
+
+		case 'evidence2c:read': {
+			if (user.isActive !== true || !resource?.purpose) return false;
+			if (CUSTODY_EVIDENCE_PURPOSES.has(resource.purpose)) {
+				return role === 'ADMIN';
+			}
+			if (resource.purpose === 'PM_EXECUTION') {
+				if (role === 'ADMIN') return true;
+				if (role === 'OFFICER') {
+					return (
+						resource.canReadPm === true ||
+						Boolean(resource.uploaderId && resource.uploaderId === user.id)
+					);
+				}
+			}
+			return false;
+		}
 		case 'master:manage':
 			return role === 'ADMIN';
 
