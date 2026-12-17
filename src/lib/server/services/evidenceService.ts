@@ -273,9 +273,10 @@ export async function getEvidenceDetail(actor: PolicyUser | null | undefined, ev
 	assertCan(actor, 'asset:read');
 	const currentUser = actor;
 
-	const evidence = await prisma.evidence.findUnique({
+	const found = await prisma.evidence.findUnique({
 		where: { id: evidenceId },
 		include: {
+			receiptTicket: { select: { id: true } },
 			user: {
 				select: { id: true, name: true, email: true, role: true }
 			},
@@ -283,11 +284,12 @@ export async function getEvidenceDetail(actor: PolicyUser | null | undefined, ev
 		}
 	});
 
-	if (!evidence) {
+	if (!found) {
 		throw new AppError('NOT_FOUND', 'Data bukti foto tidak ditemukan.');
 	}
 
-	if (evidence.purpose === 'MAINTENANCE') {
+	const { receiptTicket, ...evidence } = found;
+	if (receiptTicket || evidence.purpose === 'MAINTENANCE') {
 		assertCan(actor, 'maintenance:manage');
 		if (evidence.purgedAt)
 			throw new AppError('NOT_FOUND', 'Foto nota telah dihapus sesuai retensi BR-18.');

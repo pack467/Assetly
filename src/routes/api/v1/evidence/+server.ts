@@ -58,7 +58,9 @@ export const POST: RequestHandler = async (event) => {
 
 			const meta = uploadEvidenceMetaSchema.parse({
 				purpose: formData.get('purpose'),
-				captureSource: (formData.get('captureSource') as string) || 'CAMERA',
+				captureSource:
+					formData.get('captureSource') ??
+					(formData.get('purpose') === 'MAINTENANCE' ? '' : 'CAMERA'),
 				takenAtDevice: formData.get('takenAtDevice'),
 				uploadedAtDevice: (formData.get('uploadedAtDevice') as string) || null,
 				gpsAvailable: rawGps === 'true' || rawGps === '1',
@@ -98,6 +100,8 @@ export const POST: RequestHandler = async (event) => {
 			);
 		}
 
+		if (body?.purpose === 'MAINTENANCE' && !body.captureSource)
+			throw new AppError('VALIDATION_ERROR', 'Nota harus diambil dari kamera aplikasi.');
 		const meta = uploadEvidenceMetaSchema.parse(body);
 		if (!meta.imageBase64) {
 			throw new AppError(

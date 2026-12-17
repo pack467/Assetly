@@ -3,7 +3,8 @@ import { Prisma, type MaintenanceKind, type MaintenanceStatus } from '@prisma/cl
 import type { z } from 'zod';
 import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
 import { prisma } from '$lib/server/db';
-import { lockTicket, trackAssetRowLockInTest } from '$lib/server/locks';
+import { lockAdmin, requireActiveMasters } from './cmdbService';
+import { lockMasters, lockEvidences, lockTicket, trackAssetRowLockInTest } from '$lib/server/locks';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
 import { createEvidenceSignedUrl } from '$lib/server/storage';
 import { isValidAssetStatusTransition } from '$lib/shared/enums';
@@ -225,14 +226,14 @@ export async function startMaintenanceTicket(
 ) {
 	assertCan(actor, 'maintenance:manage');
 
-	const vendorName = input.handler === 'VENDOR' ? input.vendorName?.trim() || null : null;
-	if (input.handler === 'VENDOR' && (!vendorName || vendorName.length < 2)) {
-		throw new AppError(
-			'VALIDATION_ERROR',
-			'Nama vendor wajib diisi minimal 2 karakter saat memilih perbaikan melalui Vendor.',
-			{ field: 'vendorName' }
-		);
-	}
+	const vendorId = input.handler === 'VENDOR' ? input.vendorId : null;
+	if (input.handler === 'VENDOR' && (!vendorId || !input.claimType))
+		throw new AppError('VALIDATION_ERROR', 'Pilih vendor aktif dan jenis klaim.');
+	const service = {
+		vendorId,
+		claimType: vendorId ? input.claimType : null,
+		rmaNumber: vendorId ? input.rmaNumber : null
+	};
 
 	const now = new Date();
 	const sentToVendorAt =
@@ -242,7 +243,7 @@ export async function startMaintenanceTicket(
 	const expectedDoneAt = parseOptionalDate(input.expectedDoneAt, 'Perkiraan tanggal selesai');
 
 	const updated = await prisma.$transaction(async (tx) => {
-		// Kunci L3c (ticket) terlebih dahulu sebelum menyentuh baris Asset (L5) sesuai hierarki L0->L5
+		await lockAdmin(tx, actor.id);
 		await lockTicket(tx, ticketId);
 
 		const existing = await tx.maintenanceTicket.findUnique({
@@ -303,6 +304,13 @@ export async function startMaintenanceTicket(
 			);
 		}
 
+		let vendorName: string | null = null;
+		if (vendorId) {
+			await requireActiveMasters(tx, null, vendorId);
+			vendorName = (
+				await tx.vendor.findUniqueOrThrow({ where: { id: vendorId }, select: { name: true } })
+			).name;
+		}
 		const claimedTicket = await tx.maintenanceTicket.updateMany({
 			where: {
 				id: ticketId,
@@ -311,6 +319,7 @@ export async function startMaintenanceTicket(
 			data: {
 				status: 'IN_PROGRESS',
 				handler: input.handler,
+				...service,
 				vendorName,
 				sentToVendorAt,
 				...(expectedDoneAt !== null
@@ -366,6 +375,7 @@ export async function startMaintenanceTicket(
 			after: {
 				status: 'IN_PROGRESS',
 				handler: input.handler,
+				...service,
 				vendorName,
 				sentToVendorAt: sentToVendorAt?.toISOString() ?? null,
 				expectedDoneAt: freshTicket.expectedDoneAt?.toISOString() ?? null
@@ -405,7 +415,13 @@ export async function completeMaintenanceTicket(
 	assertCan(actor, 'maintenance:manage');
 
 	const now = new Date();
-	const costDecimal =
+	if (
+		!input.result?.trim() ||
+		!['REPAIRED', 'RETIRED'].includes(input.outcome) ||
+		(input.cost != null && (!Number.isFinite(input.cost) || input.cost < 0))
+	)
+		throw new AppError('VALIDATION_ERROR', 'Periksa hasil, keputusan dan biaya servis.');
+	const enteredCost =
 		input.cost !== undefined && input.cost !== null
 			? new Prisma.Decimal(input.cost.toFixed(2))
 			: null;
@@ -413,12 +429,13 @@ export async function completeMaintenanceTicket(
 	const nextAssetStatus = input.outcome === 'REPAIRED' ? 'AVAILABLE' : 'RETIRED';
 
 	const updated = await prisma.$transaction(async (tx) => {
-		// Kunci L3c (ticket) sebelum mengunci baris Asset (L5)
+		await lockAdmin(tx, actor.id);
 		await lockTicket(tx, ticketId);
 
 		const existing = await tx.maintenanceTicket.findUnique({
 			where: { id: ticketId },
 			include: {
+				gatePasses: { select: { direction: true } },
 				asset: { select: { ...ordinaryAssetSelect, category: true } }
 			}
 		});
@@ -433,6 +450,35 @@ export async function completeMaintenanceTicket(
 			);
 		}
 
+		const costDecimal = enteredCost ?? (existing.vendorId ? existing.cost : null);
+		if (existing.vendorId) {
+			await lockMasters(tx, ['vendor:' + existing.vendorId]);
+			if (existing.receiptEvidenceId) await lockEvidences(tx, [existing.receiptEvidenceId]);
+			if (!existing.rmaNumber?.trim() || !costDecimal)
+				throw new AppError(
+					'VALIDATION_ERROR',
+					'Lengkapi nomor RMA dan biaya aktual (termasuk nol untuk garansi).'
+				);
+			const received =
+				existing.returnedFromVendorAt && existing.gatePasses.some((p) => p.direction === 'IN');
+			if (input.outcome === 'REPAIRED' && (!received || !existing.asset.serialNumber?.trim()))
+				throw new AppError(
+					'INVALID_STATUS_TRANSITION',
+					'Nomor seri dan Surat Jalan Masuk wajib sebelum menyelesaikan perbaikan.'
+				);
+			if (
+				input.outcome === 'RETIRED' &&
+				!received &&
+				(trimmedResult.length < 12 ||
+					!/afkir|(?:tidak|tak) (?:di)?kembali|gagal (?:diservis|servis|diperbaiki)|tidak (?:dapat|bisa) diperbaiki|rusak total/i.test(
+						trimmedResult
+					))
+			)
+				throw new AppError(
+					'VALIDATION_ERROR',
+					'Jelaskan alasan afkir atau mengapa barang tidak kembali.'
+				);
+		}
 		if (
 			existing.asset.status !== 'IN_MAINTENANCE' ||
 			!isValidAssetStatusTransition(existing.asset.status, nextAssetStatus)

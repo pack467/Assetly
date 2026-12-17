@@ -1,3 +1,4 @@
+import { issueGatePass } from '$lib/server/services/rmaService';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -692,6 +693,7 @@ describe('M5-A: Keranjang Multi-Barang Offline, Foto Kerusakan (S-03), Pembatala
 			// Siapkan barang yang sedang BORROWED untuk uji BR-22
 			const { asset: repairAsset } = await createAsset(adminActor, {
 				name: 'Laptop Uji Perbaikan M5A',
+				serialNumber: randomUUID(),
 				categoryId: normalCategoryId,
 				homeLocationId: locationId
 			});
@@ -732,9 +734,14 @@ describe('M5-A: Keranjang Multi-Barang Offline, Foto Kerusakan (S-03), Pembatala
 			expect(resOfficerStart.status).toBe(403);
 
 			// 4. BR-22: ADMIN mencoba memulai pengerjaan saat barang masih BORROWED -> wajib ditolak 409
+			const vendor = await prisma.vendor.create({
+				data: { name: 'PT Servis Resmi Nusantara', code: 'M5A-' + repairTicketId }
+			});
 			const resStartWhileBorrowed = await callStartTicket(adminActor, repairTicketId, {
 				handler: 'VENDOR',
-				vendorName: 'PT Servis Resmi Nusantara'
+				vendorId: vendor.id,
+				claimType: 'PAID',
+				rmaNumber: 'RMA-M5A'
 			});
 			expect(resStartWhileBorrowed.status).toBe(409);
 			expect((await resStartWhileBorrowed.json()).error.code).toBe('INVALID_STATUS_TRANSITION');
@@ -756,7 +763,7 @@ describe('M5-A: Keranjang Multi-Barang Offline, Foto Kerusakan (S-03), Pembatala
 			});
 			expect(resPrematureComplete.status).toBe(422);
 
-			// Handler VENDOR tanpa vendorName wajib ditolak 400 VALIDATION_ERROR
+			// Handler VENDOR tanpa vendorId dan jenis klaim wajib ditolak 400 VALIDATION_ERROR
 			const resVendorMissingName = await callStartTicket(adminActor, repairTicketId, {
 				handler: 'VENDOR'
 			});
@@ -765,7 +772,9 @@ describe('M5-A: Keranjang Multi-Barang Offline, Foto Kerusakan (S-03), Pembatala
 			const expectedDoneIso = new Date(Date.now() + 3 * 86400_000).toISOString();
 			const resStartOk = await callStartTicket(adminActor, repairTicketId, {
 				handler: 'VENDOR',
-				vendorName: 'PT Servis Resmi Nusantara',
+				vendorId: vendor.id,
+				claimType: 'PAID',
+				rmaNumber: 'RMA-M5A',
 				expectedDoneAt: expectedDoneIso
 			});
 			expect(resStartOk.status).toBe(200);
@@ -782,7 +791,10 @@ describe('M5-A: Keranjang Multi-Barang Offline, Foto Kerusakan (S-03), Pembatala
 			// 6. Bagian 7.5: Saat Asset.status === IN_MAINTENANCE, scan QR menampilkan activeMaintenance + expectedDoneAt, tanpa tombol BORROW
 			const scanDuringMaint = await getAssetScanInfo(borrowerB, { code: repairAsset.code });
 			expect(scanDuringMaint.allowedActions).toEqual([]);
-			expect(scanDuringMaint.activeMaintenance).toMatchObject({
+			expect(scanDuringMaint.activeMaintenance).not.toHaveProperty('vendorName');
+			expect(scanDuringMaint.activeMaintenance).not.toHaveProperty('problem');
+			const staffScan = await getAssetScanInfo(officerActor, { code: repairAsset.code });
+			expect(staffScan.activeMaintenance).toMatchObject({
 				id: repairTicketId,
 				kind: 'REPAIR',
 				status: 'IN_PROGRESS',
@@ -814,6 +826,15 @@ describe('M5-A: Keranjang Multi-Barang Offline, Foto Kerusakan (S-03), Pembatala
 			}
 
 			// 8. ADMIN menyelesaikan perbaikan dengan outcome = REPAIRED -> Asset kembali AVAILABLE, lastMaintenanceAt & nextMaintenanceAt diperbarui
+			const trip = { carrierName: 'Budi', origin: 'Kantor', destination: 'Bengkel' };
+			await issueGatePass(adminActor, repairTicketId, { ...trip, direction: 'OUT' });
+			await issueGatePass(adminActor, repairTicketId, {
+				...trip,
+				direction: 'IN',
+				origin: trip.destination,
+				destination: trip.origin,
+				returnedFromVendorAt: new Date().toISOString()
+			});
 			const resCompleteRepaired = await callCompleteTicket(adminActor, repairTicketId, {
 				outcome: 'REPAIRED',
 				cost: 475000,

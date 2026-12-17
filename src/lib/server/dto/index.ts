@@ -305,15 +305,14 @@ export function mapAssetScanResponseDto<
 			actor,
 			pickFields(payload, ['allowedActions', 'currentHolder', 'requiresApproval'])
 		),
-		activeMaintenance: maintenanceSummary(
-			actor,
-			(payload as Record<string, unknown>).activeMaintenance
-		),
+		...('activeMaintenance' in payload
+			? { activeMaintenance: maintenanceSummary(actor, payload.activeMaintenance) }
+			: {}),
 		asset: mapAssetRecordDto(actor, payload.asset),
 		activeLoanItem: hideOtherBorrowerActiveLoan
 			? null
 			: stripForbiddenKeysDeep(actor, payload.activeLoanItem)
-	} as T;
+	} as unknown as T;
 }
 
 export function mapLoanRecordDto<T extends Record<string, unknown> | null | undefined>(

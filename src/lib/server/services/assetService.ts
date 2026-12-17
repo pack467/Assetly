@@ -231,14 +231,18 @@ export async function listAssets(
 				currentHolder: activeLoanItem?.loan.borrower.name ?? null,
 				activeMaintenance: activeMaint
 					? {
-							id: activeMaint.id,
 							kind: activeMaint.kind,
 							status: activeMaint.status,
-							handler: activeMaint.handler,
-							vendorName: activeMaint.vendorName,
-							sentToVendorAt: activeMaint.sentToVendorAt?.toISOString() ?? null,
 							expectedDoneAt: activeMaint.expectedDoneAt?.toISOString() ?? null,
-							problem: activeMaint.problem
+							...(can(actor, 'maintenance:read')
+								? {
+										id: activeMaint.id,
+										handler: activeMaint.handler,
+										vendorName: activeMaint.vendorName,
+										sentToVendorAt: activeMaint.sentToVendorAt?.toISOString() ?? null,
+										problem: activeMaint.problem
+									}
+								: {})
 						}
 					: null,
 				activeLoanItem:
@@ -429,14 +433,19 @@ export async function getAssetScanInfo(
 		requiresApproval: asset.category.requiresApproval,
 		activeMaintenance: activeMaintTicket
 			? {
-					id: activeMaintTicket.id,
 					kind: activeMaintTicket.kind,
 					status: activeMaintTicket.status,
-					handler: activeMaintTicket.handler,
-					vendorName: activeMaintTicket.vendorName,
-					sentToVendorAt: activeMaintTicket.sentToVendorAt,
 					expectedDoneAt: activeMaintTicket.expectedDoneAt,
-					problem: activeMaintTicket.problem
+					...(can(actor, 'maintenance:read')
+						? {
+								id: activeMaintTicket.id,
+								handler: activeMaintTicket.handler,
+								vendorName: activeMaintTicket.vendorName,
+								sentToVendorAt: activeMaintTicket.sentToVendorAt,
+								returnedFromVendorAt: activeMaintTicket.returnedFromVendorAt,
+								problem: activeMaintTicket.problem
+							}
+						: {})
 				}
 			: null,
 		activeLoanItem:

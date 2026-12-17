@@ -8,14 +8,21 @@ export const GET: RequestHandler = async (event) => {
 	try {
 		const evidence = await prisma.evidence.findUnique({
 			where: { id: event.params.id },
-			select: { id: true, purpose: true, imageKey: true, purgedAt: true }
+			select: {
+				id: true,
+				receiptTicket: { select: { id: true } },
+				purpose: true,
+				imageKey: true,
+				purgedAt: true
+			}
 		});
 
 		if (!evidence) {
 			throw new AppError('NOT_FOUND', 'Bukti foto tidak ditemukan.');
 		}
 
-		if (evidence.purpose === 'MAINTENANCE') assertCan(event.locals.user, 'maintenance:manage');
+		const privateReceipt = !!evidence.receiptTicket || evidence.purpose === 'MAINTENANCE';
+		if (privateReceipt) assertCan(event.locals.user, 'maintenance:manage');
 		if (evidence.purgedAt) {
 			throw new AppError(
 				'NOT_FOUND',
@@ -46,8 +53,7 @@ export const GET: RequestHandler = async (event) => {
 			status: 200,
 			headers: {
 				'content-type': 'image/jpeg',
-				'cache-control':
-					evidence.purpose === 'MAINTENANCE' ? 'private, no-store' : 'private, max-age=300',
+				'cache-control': privateReceipt ? 'private, no-store' : 'private, max-age=300',
 				'x-content-type-options': 'nosniff'
 			}
 		});

@@ -28,31 +28,71 @@ export const createMaintenanceTicketSchema = z.object({
 	expectedDoneAt: z.string().trim().min(8).nullable().optional()
 });
 
+const claimType = z.enum(['WARRANTY', 'PAID']);
+const label = z
+	.string()
+	.trim()
+	.min(1)
+	.max(160)
+	.regex(/^[^\r\n]+$/);
+const cost = z
+	.union([
+		z.number(),
+		z
+			.string()
+			.trim()
+			.regex(/^\d+(?:\.\d{1,2})?$/)
+			.transform(Number)
+	])
+	.pipe(z.number().finite().nonnegative().max(999_999_999_999));
+
 export const startMaintenanceTicketSchema = z
 	.object({
 		handler: maintenanceHandlerSchema,
-		vendorName: z.string().trim().max(200).nullable().optional(),
-		sentToVendorAt: z.string().trim().min(8).nullable().optional(),
-		expectedDoneAt: z.string().trim().min(8).nullable().optional()
+		vendorId: z.string().uuid().nullish(),
+		claimType: claimType.nullish(),
+		rmaNumber: label.nullish(),
+		sentToVendorAt: z.string().trim().min(8).nullish(),
+		expectedDoneAt: z.string().trim().min(8).nullish()
 	})
-	.superRefine((val, ctx) => {
-		if (val.handler === 'VENDOR' && (!val.vendorName || val.vendorName.trim().length < 2)) {
-			ctx.addIssue({
-				code: z.ZodIssueCode.custom,
-				path: ['vendorName'],
-				message: 'Nama vendor wajib diisi minimal 2 karakter saat memilih perbaikan melalui Vendor.'
-			});
-		}
+	.refine((v) => v.handler !== 'VENDOR' || (v.vendorId && v.claimType), {
+		message: 'Pilih vendor aktif dan jenis klaim.'
 	});
+
+export const updateRmaSchema = z
+	.object({
+		rmaNumber: label.nullish(),
+		claimType: claimType.optional(),
+		carrierName: label.nullish(),
+		carrierCompany: label.nullish(),
+		trackingNumber: label.nullish(),
+		serviceWarrantyExpiresAt: z.string().datetime({ offset: true }).nullish(),
+		cost: cost.nullish(),
+		costDetails: z.string().trim().max(2000).nullish(),
+		receiptEvidenceId: z.string().uuid().optional()
+	})
+	.strict()
+	.refine((v) => Object.keys(v).length > 0, 'Tidak ada perubahan.');
+
+const trip = z.object({
+	carrierName: label,
+	carrierCompany: label.nullish(),
+	origin: label,
+	destination: label
+});
+export const issueGatePassSchema = z.discriminatedUnion('direction', [
+	trip.extend({ direction: z.literal('OUT') }).strict(),
+	trip
+		.extend({
+			direction: z.literal('IN'),
+			returnedFromVendorAt: z.string().datetime({ offset: true })
+		})
+		.strict()
+]);
 
 export const completeMaintenanceTicketSchema = z.object({
 	outcome: maintenanceOutcomeSchema,
-	cost: z.coerce
-		.number()
-		.min(0, 'Biaya perbaikan tidak boleh negatif.')
-		.max(999_999_999_999, 'Nilai biaya perbaikan melebihi batas.')
-		.nullable()
-		.optional(),
+	cost: cost.nullish(),
 	result: z
 		.string()
 		.trim()
