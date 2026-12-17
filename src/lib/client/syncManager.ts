@@ -65,6 +65,13 @@ const BASE_BACKOFF_MS = 2_000;
 const MAX_BACKOFF_MS = 60_000;
 export const STUCK_OPERATION_RETRY_THRESHOLD = 5;
 
+class AppUpdateRequiredSyncError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'AppUpdateRequiredSyncError';
+	}
+}
+
 export function computeBackoffDelayMs(retryCount: number): number {
 	const exponent = Math.max(0, Math.min(retryCount - 1, 6));
 	return Math.min(BASE_BACKOFF_MS * Math.pow(2, exponent), MAX_BACKOFF_MS);
@@ -263,13 +270,21 @@ async function uploadSinglePendingEvidence(
 		const errObj = evErrorBody?.error;
 		const errCode = errObj?.code ?? null;
 
+		if (evRes.status === 426 || errCode === 'APP_UPDATE_REQUIRED') {
+			throw new AppUpdateRequiredSyncError(
+				formatFriendlyErrorMessage(
+					evErrorBody,
+					'Aplikasi ITAM perlu diperbarui ke versi terbaru sebelum sinkronisasi dapat dilanjutkan.'
+				)
+			);
+		}
+
 		if (
 			evRes.status >= 400 &&
 			evRes.status < 500 &&
 			evRes.status !== 401 &&
 			evRes.status !== 408 &&
 			evRes.status !== 413 &&
-			evRes.status !== 426 &&
 			evRes.status !== 429
 		) {
 			const friendlyMsg = formatFriendlyErrorMessage(
@@ -498,6 +513,14 @@ async function executeSyncPendingOperations(
 				} catch {
 					// Abaikan
 				}
+				if (syncRes.status === 426 || syncErrBody?.error?.code === 'APP_UPDATE_REQUIRED') {
+					throw new AppUpdateRequiredSyncError(
+						formatFriendlyErrorMessage(
+							syncErrBody,
+							'Aplikasi ITAM perlu diperbarui ke versi terbaru sebelum sinkronisasi dapat dilanjutkan.'
+						)
+					);
+				}
 				throw new Error(
 					formatFriendlyErrorMessage(
 						syncErrBody,
@@ -587,6 +610,20 @@ async function executeSyncPendingOperations(
 				await storage.put(item);
 			}
 		} catch (err) {
+			if (err instanceof AppUpdateRequiredSyncError) {
+				// S-06: Saat server meminta update aplikasi (426), tahan antrean tetap PENDING tanpa menaikkan retryCount
+				// dan jangan pernah menandai REJECTED agar operasi + foto lokal tetap aman sampai aplikasi diperbarui.
+				item = {
+					...item,
+					syncState: 'PENDING',
+					errorCode: 'APP_UPDATE_REQUIRED',
+					nextRetryAt: (options.nowMs ?? Date.now()) + MAX_BACKOFF_MS,
+					lastError: err.message
+				};
+				await storage.put(item);
+				break;
+			}
+
 			// Gangguan jaringan (offline / timeout) atau HTTP 5xx -> tetap PENDING dengan retry exponential backoff
 			const nextRetryCount = item.retryCount + 1;
 			const delayMs = computeBackoffDelayMs(nextRetryCount);

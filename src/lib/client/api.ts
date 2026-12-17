@@ -9,8 +9,17 @@ import {
 	type TokenStorageAdapter
 } from './tokenStorage';
 
+export const MOBILE_APP_VERSION = '0.1.0';
+
+export interface MobileAppUpdateNotice {
+	message: string;
+	minAppVersion: string | null;
+	currentVersion: string | null;
+}
+
 export interface MobileApiClientOptions {
 	baseUrl?: string;
+	appVersion?: string;
 	fetchFn?: typeof fetch;
 	storage?: TokenStorageAdapter;
 	onUnauthorized?: () => void;
@@ -40,6 +49,67 @@ export interface MobileApiClient {
 
 type UnauthorizedListener = () => void;
 const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+type AppUpdateListener = (notice: MobileAppUpdateNotice) => void;
+const appUpdateListeners = new Set<AppUpdateListener>();
+let latestAppUpdateNotice: MobileAppUpdateNotice | null = null;
+
+export function onMobileAppUpdateRequired(listener: AppUpdateListener): () => void {
+	appUpdateListeners.add(listener);
+	if (latestAppUpdateNotice) {
+		try {
+			listener(latestAppUpdateNotice);
+		} catch {
+			// ignore listener error
+		}
+	}
+	return () => {
+		appUpdateListeners.delete(listener);
+	};
+}
+
+export function getLatestMobileAppUpdateNotice(): MobileAppUpdateNotice | null {
+	return latestAppUpdateNotice;
+}
+
+async function inspectAndNotifyAppUpdateIf426(
+	response: Response,
+	fallbackCurrentVersion: string
+): Promise<void> {
+	if (response.status !== 426) return;
+	let message = `Versi aplikasi (${fallbackCurrentVersion}) sudah usang. Harap perbarui aplikasi ITAM ke versi terbaru.`;
+	let minAppVersion: string | null = null;
+	let currentVersion: string | null = fallbackCurrentVersion;
+	try {
+		const body = (await response.clone().json()) as {
+			error?: {
+				message?: string;
+				details?: { minAppVersion?: string | null; currentVersion?: string | null };
+			};
+		};
+		if (typeof body?.error?.message === 'string' && body.error.message.trim()) {
+			message = body.error.message.trim();
+		}
+		if (typeof body?.error?.details?.minAppVersion === 'string') {
+			minAppVersion = body.error.details.minAppVersion;
+		}
+		if (body?.error?.details?.currentVersion !== undefined) {
+			currentVersion = body.error.details.currentVersion ?? fallbackCurrentVersion;
+		}
+	} catch {
+		// gunakan pesan default
+	}
+
+	const notice: MobileAppUpdateNotice = { message, minAppVersion, currentVersion };
+	latestAppUpdateNotice = notice;
+	for (const listener of appUpdateListeners) {
+		try {
+			listener(notice);
+		} catch {
+			// ignore listener error
+		}
+	}
+}
 
 export function onMobileUnauthorized(listener: UnauthorizedListener): () => void {
 	unauthorizedListeners.add(listener);
@@ -122,6 +192,11 @@ export function createMobileApiClient(options: MobileApiClientOptions = {}): Mob
 		return resolveApiBaseUrl();
 	}
 
+	function getAppVersion(): string {
+		const candidate = (options.appVersion ?? env.PUBLIC_APP_VERSION ?? MOBILE_APP_VERSION).trim();
+		return candidate || MOBILE_APP_VERSION;
+	}
+
 	async function executeSingleFlightRefresh(): Promise<TokenPair | null> {
 		if (inFlightRefresh) {
 			return inFlightRefresh;
@@ -130,6 +205,7 @@ export function createMobileApiClient(options: MobileApiClientOptions = {}): Mob
 		inFlightRefresh = (async () => {
 			const storage = getStorage();
 			const currentTokens = await storage.getTokens();
+			const appVersion = getAppVersion();
 
 			if (!currentTokens?.refreshToken) {
 				await storage.clearTokens();
@@ -143,12 +219,18 @@ export function createMobileApiClient(options: MobileApiClientOptions = {}): Mob
 				const res = await fetchFn(refreshUrl, {
 					method: 'POST',
 					headers: {
-						'content-type': 'application/json'
+						'content-type': 'application/json',
+						'x-app-version': appVersion
 					},
 					body: JSON.stringify({
 						refreshToken: currentTokens.refreshToken
 					})
 				});
+
+				if (res.status === 426) {
+					await inspectAndNotifyAppUpdateIf426(res, appVersion);
+					return null;
+				}
 
 				if (!res.ok) {
 					await storage.clearTokens();
@@ -195,6 +277,10 @@ export function createMobileApiClient(options: MobileApiClientOptions = {}): Mob
 		const fullUrl = buildFullApiUrl(path, getBaseUrl());
 
 		const headers = new Headers(init.headers ?? {});
+		const appVersion = getAppVersion();
+		if (!headers.has('x-app-version')) {
+			headers.set('x-app-version', appVersion);
+		}
 		const tokens = await storage.getTokens();
 		if (tokens?.accessToken && !headers.has('authorization')) {
 			headers.set('authorization', `Bearer ${tokens.accessToken}`);
@@ -204,6 +290,11 @@ export function createMobileApiClient(options: MobileApiClientOptions = {}): Mob
 			...init,
 			headers
 		});
+
+		if (response.status === 426) {
+			await inspectAndNotifyAppUpdateIf426(response, appVersion);
+			return response;
+		}
 
 		if (response.status === 401 && !isRetry && !isNoRefreshPath(path)) {
 			const refreshed = await executeSingleFlightRefresh();
@@ -279,12 +370,21 @@ export function createMobileApiClient(options: MobileApiClientOptions = {}): Mob
 			const fetchFn = getFetch();
 			const storage = getStorage();
 			const fullUrl = buildFullApiUrl('/api/v1/auth/login', getBaseUrl());
+			const appVersion = getAppVersion();
 
 			const res = await fetchFn(fullUrl, {
 				method: 'POST',
-				headers: { 'content-type': 'application/json' },
+				headers: {
+					'content-type': 'application/json',
+					'x-app-version': appVersion
+				},
 				body: JSON.stringify(input)
 			});
+
+			if (res.status === 426) {
+				await inspectAndNotifyAppUpdateIf426(res, appVersion);
+				return res;
+			}
 
 			if (res.ok) {
 				const cloned = res.clone();

@@ -64,26 +64,41 @@ export const handle: Handle = async ({ event, resolve }) => {
 		});
 	}
 
-	// Bagian 15: Paksa pembaruan aplikasi Android lama bila header X-App-Version di bawah MIN_APP_VERSION
-	const minVersion = process.env.MIN_APP_VERSION?.trim();
-	const clientVersion = event.request.headers.get('x-app-version')?.trim();
-	if (minVersion && clientVersion && compareSemver(clientVersion, minVersion) < 0) {
-		const updateResp = toErrorResponse(
-			new AppError(
-				'APP_UPDATE_REQUIRED',
-				`Versi aplikasi (${clientVersion}) sudah usang. Harap perbarui ke minimal versi ${minVersion}.`,
-				{ minAppVersion: minVersion, currentVersion: clientVersion }
-			)
-		);
-		updateResp.headers.set('x-request-id', event.locals.requestId);
-		return corsHeaders ? applyHeaders(updateResp, corsHeaders) : updateResp;
-	}
-
 	const authHeader = event.request.headers.get('authorization');
 	const hasBearerHeader = Boolean(authHeader && authHeader.toLowerCase().startsWith('bearer '));
 	const isSameOrigin = Boolean(requestOrigin && requestOrigin === event.url.origin);
 	const isPublicTokenBootstrapEndpoint =
 		event.url.pathname === '/api/v1/auth/login' || event.url.pathname === '/api/v1/auth/refresh';
+	const isPublicUnversionedApi =
+		event.url.pathname === '/api/v1/health' ||
+		event.url.pathname === '/api/v1/outages/active' ||
+		event.url.pathname.startsWith('/api/v1/quick-report/');
+
+	// Bagian 15 & S-06: Paksa pembaruan aplikasi Android lama bila MIN_APP_VERSION diatur
+	// (menolak klien mobile yang mengirim X-App-Version di bawah batas MAUPUN APK lama yang tidak mengirim header X-App-Version)
+	const minVersion = process.env.MIN_APP_VERSION?.trim();
+	const clientVersion = event.request.headers.get('x-app-version')?.trim() || null;
+	if (minVersion) {
+		const isMobileApiClient =
+			Boolean(clientVersion) ||
+			(event.url.pathname.startsWith('/api/') &&
+				!isPublicUnversionedApi &&
+				(hasBearerHeader || (Boolean(requestOrigin) && corsHeaders !== null && !isSameOrigin)));
+
+		if (isMobileApiClient && (!clientVersion || compareSemver(clientVersion, minVersion) < 0)) {
+			const updateResp = toErrorResponse(
+				new AppError(
+					'APP_UPDATE_REQUIRED',
+					clientVersion
+						? `Versi aplikasi (${clientVersion}) sudah usang. Harap perbarui ke minimal versi ${minVersion}.`
+						: `Aplikasi belum menyertakan identitas versi terbaru. Harap perbarui aplikasi ITAM ke minimal versi ${minVersion}.`,
+					{ minAppVersion: minVersion, currentVersion: clientVersion }
+				)
+			);
+			updateResp.headers.set('x-request-id', event.locals.requestId);
+			return corsHeaders ? applyHeaders(updateResp, corsHeaders) : updateResp;
+		}
+	}
 
 	// Bagian 12 (#1): Pengecekan Origin / CSRF terpusat untuk seluruh metode tulis (POST, PUT, PATCH, DELETE)
 	if (STATE_CHANGING_METHODS.has(method)) {

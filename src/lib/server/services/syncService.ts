@@ -24,6 +24,14 @@ const CONFLICT_ERROR_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
 	'INVALID_STATUS_TRANSITION'
 ]);
 
+const NON_TRANSIENT_PRISMA_SYNC_REJECT_CODES: ReadonlySet<string> = new Set<string>([
+	'P2000',
+	'P2003',
+	'P2011',
+	'P2014',
+	'P2025'
+]);
+
 const MAX_CLIENT_FUTURE_SKEW_MS = DEFAULT_RISK_CONFIG.futureToleranceSec * 1000; // 60 detik toleransi jam perangkat lebih cepat
 
 export interface SyncOperationResultItem {
@@ -519,6 +527,29 @@ async function processSingleSyncOperationWithLock(
 			if (existing) {
 				return buildReplayOrHijackResult(existing, actor.id, op.type);
 			}
+		}
+
+		// S-02: Petakan PrismaClientKnownRequestError non-transient (mis. P2003 FK gagal / P2025 baris hilang)
+		// menjadi item REJECTED agar tidak meracuni seluruh batch /sync (error transient P2028/P2034 tetap dilempar 503).
+		if (
+			err instanceof Prisma.PrismaClientKnownRequestError &&
+			NON_TRANSIENT_PRISMA_SYNC_REJECT_CODES.has(err.code)
+		) {
+			const reason =
+				err.code === 'P2003'
+					? 'Referensi data terkait tidak ditemukan atau sudah tidak berlaku di server.'
+					: err.code === 'P2025'
+						? 'Data sasaran operasi tidak ditemukan di server.'
+						: 'Data operasi tidak memenuhi aturan integritas database.';
+			const mappedErr = new AppError('VALIDATION_ERROR', reason, { prismaCode: err.code });
+			return recordFailedSyncOperationSeparately(
+				dbClient,
+				actor,
+				op,
+				clientCreatedAt,
+				mappedErr,
+				ip
+			);
 		}
 		throw err;
 	}

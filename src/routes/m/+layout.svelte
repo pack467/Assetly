@@ -3,7 +3,12 @@
 	import { goto } from '$app/navigation';
 	import { asset } from '$app/paths';
 	import { page } from '$app/state';
-	import { mobileApi, onMobileUnauthorized } from '$lib/client/api';
+	import {
+		mobileApi,
+		onMobileAppUpdateRequired,
+		onMobileUnauthorized,
+		type MobileAppUpdateNotice
+	} from '$lib/client/api';
 	import {
 		clearAllMobileSessionCaches,
 		computeOfflineQueueSummary,
@@ -47,10 +52,12 @@
 	});
 
 	let unsubscribeUnauthorized: (() => void) | null = null;
+	let unsubscribeAppUpdate: (() => void) | null = null;
 	let unsubscribeQueue: (() => void) | null = null;
 	let keepAliveInterval: ReturnType<typeof setInterval> | null = null;
 	let backgroundSyncInterval: ReturnType<typeof setInterval> | null = null;
 	let activeOutages = $state<ActiveOutageItem[]>([]);
+	let appUpdateNotice = $state<MobileAppUpdateNotice | null>(null);
 
 	async function refreshActiveOutages() {
 		try {
@@ -177,6 +184,10 @@
 		});
 		refreshQueueSummary();
 
+		unsubscribeAppUpdate = onMobileAppUpdateRequired((notice) => {
+			appUpdateNotice = notice;
+		});
+
 		unsubscribeUnauthorized = onMobileUnauthorized(() => {
 			getTokenStorage()
 				.clearCachedProfile?.()
@@ -202,7 +213,7 @@
 
 		// Jalankan pengecekan retry antrean offline secara berkala tiap 10 detik saat online
 		backgroundSyncInterval = setInterval(() => {
-			if (currentUser && navigator.onLine && queueSummary.pendingCount > 0) {
+			if (currentUser && navigator.onLine && !appUpdateNotice && queueSummary.pendingCount > 0) {
 				syncPendingOperations().catch(() => {});
 			}
 		}, 10_000);
@@ -220,6 +231,10 @@
 		if (unsubscribeUnauthorized) {
 			unsubscribeUnauthorized();
 			unsubscribeUnauthorized = null;
+		}
+		if (unsubscribeAppUpdate) {
+			unsubscribeAppUpdate();
+			unsubscribeAppUpdate = null;
 		}
 		if (unsubscribeQueue) {
 			unsubscribeQueue();
@@ -269,6 +284,19 @@
 				Gunakan akun Peminjam atau Petugas untuk melakukan scan QR, peminjaman, dan pengembalian
 				barang.
 			</p>
+
+			{#if appUpdateNotice}
+				<div
+					class="mt-4 rounded-xl border-2 border-amber-400 bg-amber-50 p-3.5 text-xs font-medium text-amber-950"
+				>
+					<div class="font-extrabold uppercase tracking-wider text-amber-900">
+						Perlu Pembaruan Aplikasi
+					</div>
+					<p class="mt-1 leading-relaxed">
+						{appUpdateNotice.message}
+					</p>
+				</div>
+			{/if}
 
 			{#if loginError}
 				<div
@@ -428,6 +456,19 @@
 
 		<!-- KONTEN UTAMA -->
 		<main class="flex-1 space-y-3 p-4">
+			{#if appUpdateNotice}
+				<div
+					class="rounded-2xl border-2 border-amber-400 bg-amber-50 p-3.5 text-xs text-amber-950 shadow-2xs"
+				>
+					<div class="font-extrabold uppercase tracking-wider text-amber-900">
+						Perlu Pembaruan Aplikasi ITAM
+					</div>
+					<p class="mt-1 leading-relaxed text-amber-900">
+						{appUpdateNotice.message} Antrean offline Anda tetap disimpan aman (PENDING) di perangkat
+						hingga aplikasi diperbarui.
+					</p>
+				</div>
+			{/if}
 			<OutageBannerBar outages={activeOutages} compact={true} />
 			{@render children()}
 		</main>
