@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import type { Prisma, ConsumableItem } from '@prisma/client';
+import type { Prisma, NotificationDelivery, ConsumableItem } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { type DbTx, runInTx, writeAuditLog } from '$lib/server/audit';
-import { lockGlobalGuard, trackAssetRowLockInTest } from '$lib/server/locks';
+import { lockContracts, lockGlobalGuard, trackAssetRowLockInTest } from '$lib/server/locks';
 import {
+	deliveryPrefixes,
+	type QueueEvent,
 	dispatchNotification,
 	resolveNotificationConfig,
 	type DispatchNotificationOptions
 } from '$lib/server/notify';
 import { warrantyWindow, wibDay } from './cmdbService';
+
+import { licenseCalendar } from './licenseCalendar';
 
 const MAX_ATTEMPTS = 3;
 const eventType = 'WARRANTY_EXPIRY';
@@ -16,6 +20,7 @@ interface Options {
 	now?: Date;
 	actorId?: string;
 	notifyOptions?: DispatchNotificationOptions;
+	contractIds?: string[];
 	assetIds?: string[];
 	itemIds?: string[];
 	adminIds?: string[];
@@ -24,7 +29,7 @@ interface Options {
 async function enqueueTeam(
 	tx: DbTx,
 	options: Options,
-	eventType: string,
+	eventType: QueueEvent,
 	id: string,
 	day: string | number,
 	subject: string,
@@ -120,10 +125,66 @@ async function enqueue(id: string, options: Options) {
 export function deliverWarrantyQueue(options: Options = {}) {
 	return deliverQueue(eventType, options);
 }
-async function deliverQueue(eventType: 'WARRANTY_EXPIRY' | 'LOW_STOCK', options: Options) {
-	const stock = eventType === 'LOW_STOCK';
-	const ids = stock ? options.itemIds : options.assetIds;
-	const prefix = stock ? 'LOW_STOCK' : 'WARRANTY';
+export function deliverLicenseQueue(options: Options = {}) {
+	return deliverQueue('LICENSE_EXPIRY', options);
+}
+
+async function isRelevant(event: QueueEvent, item: NotificationDelivery, clock: Date) {
+	const [type, id, period, ...tail] = item.dedupeKey.split(':');
+	if (type !== event || !id || !period) return false;
+	const target = [item.channel, item.recipientUserId ?? item.destination ?? 'unconfigured'].join(
+		':'
+	);
+	switch (event) {
+		case 'LOW_STOCK':
+			return (
+				tail.join(':') === target &&
+				/^\d+$/.test(period) &&
+				!!(await prisma.consumableItem.count({
+					where: {
+						id,
+						isActive: true,
+						stock: { lte: prisma.consumableItem.fields.minStock },
+						lowStockVersion: Number(period)
+					}
+				}))
+			);
+		case 'WARRANTY_EXPIRY': {
+			const asset = await prisma.asset.findFirst({
+				where: { id, status: { not: 'RETIRED' }, warrantyExpiresAt: warrantyWindow(clock) },
+				select: { warrantyExpiresAt: true }
+			});
+			return (
+				tail.join(':') === target &&
+				!!asset?.warrantyExpiresAt &&
+				wibDay(asset.warrantyExpiresAt) === period
+			);
+		}
+		case 'LICENSE_EXPIRY': {
+			const [expiry, tier, ...channel] = tail;
+			if (channel.join(':') !== target) return false;
+			const c = await prisma.licenseContract.findUnique({
+				where: { id },
+				select: { isActive: true, expiresOn: true, renewalVersion: true }
+			});
+			return (
+				!!c?.isActive &&
+				!!c.expiresOn &&
+				String(c.renewalVersion) === period &&
+				c.expiresOn.toISOString().slice(0, 10) === expiry &&
+				licenseCalendar(clock).tier(c.expiresOn) === tier
+			);
+		}
+	}
+}
+
+async function deliverQueue(eventType: QueueEvent, options: Options) {
+	const ids = {
+		WARRANTY_EXPIRY: options.assetIds,
+		LOW_STOCK: options.itemIds,
+		LICENSE_EXPIRY: options.contractIds
+	}[eventType];
+	const prefix = deliveryPrefixes[eventType];
 	let sent = 0,
 		failed = 0,
 		skipped = 0;
@@ -201,31 +262,11 @@ async function deliverQueue(eventType: 'WARRANTY_EXPIRY' | 'LOW_STOCK', options:
 				}
 			});
 			if (!claimed.count) continue;
-			const [, resourceId, period] = item.dedupeKey.split(':');
 			const cfg = resolveNotificationConfig(options.notifyOptions?.config);
 			const destination =
 				item.channel === 'TELEGRAM' ? cfg.telegramDefaultChatId : cfg.supervisorContact;
 
-			const asset = stock
-				? null
-				: await prisma.asset.findFirst({
-						where: {
-							id: resourceId,
-							status: { not: 'RETIRED' },
-							warrantyExpiresAt: warrantyWindow(clock)
-						},
-						select: { warrantyExpiresAt: true }
-					});
-			const relevant = stock
-				? await prisma.consumableItem.count({
-						where: {
-							id: resourceId,
-							isActive: true,
-							stock: { lte: prisma.consumableItem.fields.minStock },
-							lowStockVersion: Number(period)
-						}
-					})
-				: asset?.warrantyExpiresAt && wibDay(asset.warrantyExpiresAt) === period;
+			const relevant = await isRelevant(eventType, item, clock);
 			const valid =
 				relevant &&
 				(item.channel === 'IN_APP' || (destination || null) === item.destination) &&
@@ -236,7 +277,7 @@ async function deliverQueue(eventType: 'WARRANTY_EXPIRY' | 'LOW_STOCK', options:
 						}))));
 			if (!valid) {
 				await runInTx(undefined, async (tx) => {
-					await tx.notificationDelivery.update({
+					const updated = await tx.notificationDelivery.updateMany({
 						where: { id: item.id, claimId },
 						data: {
 							status: 'SKIPPED',
@@ -246,6 +287,7 @@ async function deliverQueue(eventType: 'WARRANTY_EXPIRY' | 'LOW_STOCK', options:
 							errorMessage: 'Pengingat tidak lagi relevan.'
 						}
 					});
+					if (!updated.count) return;
 					await writeAuditLog(tx, {
 						action: prefix + '_DELIVERY_SKIPPED',
 						entityType: 'NotificationDelivery',
@@ -267,31 +309,81 @@ async function deliverQueue(eventType: 'WARRANTY_EXPIRY' | 'LOW_STOCK', options:
 	return { sent, failed, skipped };
 }
 
-export async function runWarrantyExpiryJob(options: Options = {}) {
+async function enqueueLicense(id: string, options: Options) {
+	return runInTx(undefined, async (tx) => {
+		await lockGlobalGuard(tx, 'job_runner_guard');
+		await lockContracts(tx, [id]);
+		await tx.$queryRaw`SELECT id FROM "LicenseContract" WHERE id=${id} FOR UPDATE`;
+		const c = await tx.licenseContract.findUnique({ where: { id } });
+		if (!c?.isActive || !c.expiresOn) return 0;
+		const tier = licenseCalendar(options.now ?? new Date()).tier(c.expiresOn);
+		if (!tier) return 0;
+		const expiry = c.expiresOn.toISOString().slice(0, 10);
+		const count = await enqueueTeam(
+			tx,
+			options,
+			'LICENSE_EXPIRY',
+			id,
+			[c.renewalVersion, expiry, tier].join(':'),
+			c.code + ' · ' + tier,
+			c.name + ' · ' + expiry + ' WIB'
+		);
+		if (count)
+			await writeAuditLog(tx, {
+				actorId: options.actorId,
+				action: 'LICENSE_REMINDER_QUEUED',
+				entityType: 'LicenseContract',
+				entityId: id,
+				after: { expiry, tier, count, renewalVersion: c.renewalVersion }
+			});
+		return count;
+	});
+}
+
+export function runLicenseExpiryJob(options: Options = {}) {
+	return runExpiry('LICENSE_EXPIRY', options);
+}
+export function runWarrantyExpiryJob(options: Options = {}) {
+	return runExpiry('WARRANTY_EXPIRY', options);
+}
+async function runExpiry(eventType: 'WARRANTY_EXPIRY' | 'LICENSE_EXPIRY', options: Options) {
+	const license = eventType === 'LICENSE_EXPIRY';
+	const { today, ranges } = licenseCalendar(options.now ?? new Date());
 	const startedAt = new Date();
 	const summary = { evaluated: 0, queued: 0, sent: 0, failed: 0, skipped: 0 };
 	let ok = true;
 	try {
 		let last: string | undefined;
 		for (;;) {
-			const batch: { id: string }[] = await prisma.asset.findMany({
-				where: {
-					id: { gt: last, in: options.assetIds },
-					status: { not: 'RETIRED' },
-					warrantyExpiresAt: warrantyWindow(options.now ?? startedAt)
-				},
-				select: { id: true },
-				orderBy: { id: 'asc' },
-				take: 100
-			});
+			const batch: { id: string }[] = license
+				? await prisma.licenseContract.findMany({
+						where: {
+							id: { gt: last, in: options.contractIds },
+							isActive: true,
+							expiresOn: { gte: today, lte: ranges['H-30'].lte }
+						},
+						select: { id: true },
+						orderBy: { id: 'asc' },
+						take: 100
+					})
+				: await prisma.asset.findMany({
+						where: {
+							id: { gt: last, in: options.assetIds },
+							status: { not: 'RETIRED' },
+							warrantyExpiresAt: warrantyWindow(options.now ?? startedAt)
+						},
+						select: { id: true },
+						orderBy: { id: 'asc' },
+						take: 100
+					});
 			if (!batch.length) break;
 			for (const { id } of batch) {
 				summary.evaluated++;
-				summary.queued += await enqueue(id, options);
+				summary.queued += await (license ? enqueueLicense : enqueue)(id, options);
 				last = id;
 			}
 		}
-		Object.assign(summary, await deliverWarrantyQueue(options));
+		Object.assign(summary, await deliverQueue(eventType, options));
 	} catch {
 		ok = false;
 	}
@@ -302,7 +394,11 @@ export async function runWarrantyExpiryJob(options: Options = {}) {
 			finishedAt: new Date(),
 			ok,
 			summary,
-			errorText: ok ? null : 'Gagal memproses pengingat garansi.'
+			errorText: ok
+				? null
+				: license
+					? 'Gagal memproses pengingat lisensi.'
+					: 'Gagal memproses pengingat garansi.'
 		}
 	});
 	return { ok, summary, runId: run.id };

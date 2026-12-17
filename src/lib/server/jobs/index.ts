@@ -14,11 +14,13 @@ import type {
 } from '$lib/shared/schemas/m5b';
 
 import {
+	runLicenseExpiryJob,
+	deliverLicenseQueue,
 	runLowStockJob,
 	runWarrantyExpiryJob,
 	deliverWarrantyQueue
 } from '$lib/server/services/warrantyService';
-export { runWarrantyExpiryJob };
+export { runLicenseExpiryJob, runWarrantyExpiryJob };
 const HOUR_MS = 3600_000;
 const DAY_MS = 24 * HOUR_MS;
 
@@ -755,6 +757,17 @@ export function ensureBackgroundSchedulerStarted(): void {
 	schedulerStarted = true;
 	const stock = () => runLowStockJob().catch(() => logger.error('Antrean stok gagal'));
 	void stock();
+	// Schedule by the next WIB date boundary, independent of process start.
+	function scheduleLicense() {
+		void runLicenseExpiryJob()
+			.then((result) => {
+				if (!result.ok) logger.error('LICENSE_EXPIRY gagal');
+			})
+			.catch(() => logger.error('LICENSE_EXPIRY gagal'));
+		const shifted = Date.now() + 7 * 3600000;
+		setTimeout(scheduleLicense, DAY_MS - (shifted % DAY_MS)).unref();
+	}
+	scheduleLicense();
 	const warranty = () => runWarrantyExpiryJob().catch(() => logger.error('WARRANTY_EXPIRY gagal'));
 	void warranty();
 
@@ -776,6 +789,7 @@ export function ensureBackgroundSchedulerStarted(): void {
 
 	const slaQuarterHourTimer = setInterval(() => {
 		void stock();
+		void deliverLicenseQueue().catch(() => logger.error('Antrean lisensi gagal'));
 		void deliverWarrantyQueue().catch(() => logger.error('Antrean garansi gagal'));
 		runTicketSlaAndAutoCloseJob().catch((err) => {
 			logger.error({ err }, '15-min TICKET_SLA_CHECK timer error');
@@ -833,6 +847,10 @@ export async function triggerScheduledJobByAdmin(
 
 	const results: Record<string, unknown> = {};
 
+	if (input.jobName === 'LICENSE_EXPIRY') {
+		assertCan(actor, 'license:manage');
+		results.LICENSE_EXPIRY = await runLicenseExpiryJob({ actorId: actor.id });
+	}
 	if (input.jobName === 'LOW_STOCK')
 		results.LOW_STOCK = await runLowStockJob({ actorId: actor.id });
 	if (input.jobName === 'WARRANTY_EXPIRY')

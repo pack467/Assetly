@@ -1,3 +1,4 @@
+import { AppError } from '$lib/shared/errors';
 import { createHmac, randomUUID } from 'node:crypto';
 import {
 	Prisma,
@@ -95,6 +96,13 @@ function sanitizeNotificationError(rawMessage: string, cfg: NotificationRuntimeC
  * - Bila kredensial kanal eksternal belum dikonfigurasi, pengiriman ditandai `SKIPPED` tanpa melempar error yang menghentikan job.
  * - Bila `dedupeKey` sudah berstatus `SENT` (atau `SKIPPED` ketika `retrySkipped` tidak diminta), pengiriman tidak diulang (anti-spam).
  */
+export const deliveryPrefixes = {
+	WARRANTY_EXPIRY: 'WARRANTY',
+	LOW_STOCK: 'LOW_STOCK',
+	LICENSE_EXPIRY: 'LICENSE'
+} as const;
+export type QueueEvent = keyof typeof deliveryPrefixes;
+
 export async function dispatchNotification(
 	input: DispatchNotificationInput,
 	options: DispatchNotificationOptions = {}
@@ -113,6 +121,13 @@ export async function dispatchNotification(
 		}
 	}
 
+	if (
+		options.claim &&
+		(!existing ||
+			existing.claimId !== options.claim.id ||
+			!Object.hasOwn(deliveryPrefixes, existing.eventType))
+	)
+		throw new AppError('DUPLICATE_OPERATION', 'Klaim pengiriman tidak berlaku.');
 	const resolvedDestination =
 		input.channel === 'TELEGRAM'
 			? input.destination?.trim() || cfg.telegramDefaultChatId || null
@@ -170,8 +185,11 @@ export async function dispatchNotification(
 			});
 			await writeAuditLog(tx, {
 				action:
-					(record.eventType === 'LOW_STOCK' ? 'LOW_STOCK_DELIVERY_' : 'WARRANTY_DELIVERY_') +
-					delivery.status,
+					deliveryPrefixes[record.eventType as QueueEvent] +
+					'_DELIVERY_' +
+					(record.eventType === 'LICENSE_EXPIRY' && delivery.nextAttemptAt
+						? 'RETRY'
+						: delivery.status),
 				entityType: 'NotificationDelivery',
 				entityId: delivery.id,
 				after: { channel: delivery.channel, attempts: delivery.attempts }
@@ -220,7 +238,8 @@ export async function dispatchNotification(
 			);
 
 			if (!res.ok) {
-				const errBody = await res.text().catch(() => '');
+				const errBody =
+					input.eventType === 'LICENSE_EXPIRY' ? '' : await res.text().catch(() => '');
 				const safeErr = sanitizeNotificationError(`Telegram HTTP ${res.status}: ${errBody}`, cfg);
 				const failed = await finish({
 					status: 'FAILED',
@@ -239,7 +258,17 @@ export async function dispatchNotification(
 			});
 			return { delivery: sent, deduplicated: false };
 		} catch (err) {
-			const rawErr = err instanceof Error ? err.message : 'Gagal menghubungi Telegram Bot API';
+			if (
+				err instanceof Prisma.PrismaClientKnownRequestError ||
+				err instanceof Prisma.PrismaClientUnknownRequestError
+			)
+				throw err;
+			const rawErr =
+				input.eventType === 'LICENSE_EXPIRY'
+					? 'Kanal notifikasi tidak dapat dihubungi.'
+					: err instanceof Error
+						? err.message
+						: 'Gagal menghubungi Telegram Bot API';
 			const safeErr = sanitizeNotificationError(rawErr, cfg);
 			logger.warn(
 				{ eventType: input.eventType, channel: 'TELEGRAM', err: safeErr },
@@ -290,7 +319,7 @@ export async function dispatchNotification(
 		});
 
 		if (!res.ok) {
-			const errBody = await res.text().catch(() => '');
+			const errBody = input.eventType === 'LICENSE_EXPIRY' ? '' : await res.text().catch(() => '');
 			const safeErr = sanitizeNotificationError(
 				`WhatsApp Webhook HTTP ${res.status}: ${errBody}`,
 				cfg
@@ -312,7 +341,17 @@ export async function dispatchNotification(
 		});
 		return { delivery: sent, deduplicated: false };
 	} catch (err) {
-		const rawErr = err instanceof Error ? err.message : 'Gagal menghubungi WhatsApp Webhook';
+		if (
+			err instanceof Prisma.PrismaClientKnownRequestError ||
+			err instanceof Prisma.PrismaClientUnknownRequestError
+		)
+			throw err;
+		const rawErr =
+			input.eventType === 'LICENSE_EXPIRY'
+				? 'Kanal notifikasi tidak dapat dihubungi.'
+				: err instanceof Error
+					? err.message
+					: 'Gagal menghubungi WhatsApp Webhook';
 		const safeErr = sanitizeNotificationError(rawErr, cfg);
 		logger.warn(
 			{ eventType: input.eventType, channel: 'WHATSAPP', err: safeErr },
