@@ -228,17 +228,17 @@ export function mapEvidenceDto<T extends Record<string, unknown> | null | undefi
 		clone.user = userClone;
 	}
 
-	return clone as T;
+	return stripForbiddenKeysDeep(actor, clone) as T;
 }
 
 export function mapEvidenceResponseDto<T extends { evidence: Record<string, unknown> }>(
 	actor: PolicyUser | null | undefined,
 	payload: T
 ): T {
-	return {
+	return stripForbiddenKeysDeep(actor, {
 		...payload,
 		evidence: mapEvidenceDto(actor, payload.evidence)
-	};
+	});
 }
 
 const operationalFields = [

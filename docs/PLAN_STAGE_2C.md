@@ -1,6 +1,6 @@
 # Tahap 2C — Siklus karyawan, lisensi & kepatuhan rutin
 
-**Status — DISETUJUI (keputusan K1–K6 dikonfirmasi penuh).** Implementasi aktif: **Milestone 2C-1** (Profil Karyawan, Custody `AssetAssignment`, Bukti Kamera 2-Fase, Integrasi Servis Custody, dan PDF A4 BAST). Baseline lokal sebelum 2C-1 ialah `c612803` (231 tes lulus). Milestone 2C-2, 2C-3, dan 2C-4 belum dikerjakan pada tahap ini.
+**Status — DISETUJUI (keputusan K1–K6 dikonfirmasi penuh).** Milestone **2C-1 selesai** (238/238 tes lulus). Milestone 2C-2, 2C-3, dan 2C-4 belum dikerjakan.
 
 Acuan utama ialah [PROJECT_SPEC](../PROJECT_SPEC.md) §0, 3.2, 4.4, 5–6, 9, 11–13 dan 15, [fitur tambahan](FITUR_TAMBAHAN_IT_SUPPORT.md) §2.5, 2.6, 2.10, 2.11, 2.17, 3–5, [asumsi](ASSUMPTIONS.md) dan [kontrak 2B](PLAN_STAGE_2B.md). Aturan bisnis §6 didahulukan. Persetujuan K1 diperlukan untuk menambah transisi yang saat ini belum diizinkan §5.3. Di awal implementasi, selaraskan spesifikasi dan asumsi dengan keputusan yang disetujui.
 
