@@ -269,3 +269,28 @@ Pastikan pada `.env` server, variabel `CORS_ALLOWED_ORIGINS` memuat `https://loc
 3. Lakukan 1 kali siklus `backup` + uji `restore` ke database terpisah sesuai Bagian 5.2.
 4. Uji aplikasi lapangan di HP Android (termasuk kelas menengah-bawah): scan QR → foto kamera ber-watermark → mode pesawat (antrean `/m/sync`) → online kembali → konfirmasi serah terima & unduh PDF Berita Acara.
 5. Bagikan lembar cetak 1 halaman `docs/SOP_PENGGUNA.md` kepada petugas dan peminjam sebelum hari pertama pilot.
+
+## 8. Brankas aset 2B-2
+
+### Aktivasi dan pencadangan
+
+1. Tetapkan penjaga kunci dan siapkan penyimpanan rahasia terenkripsi yang terpisah dari PostgreSQL, host backup DB, Git, CI dan log. Simpan setiap versi serta pemetaan versi ke cadangan yang memerlukannya. Tanpa kunci yang cocok, data cadangan tidak dapat didekripsi.
+2. Buat **32 byte acak** per versi menggunakan generator kriptografis. Contoh untuk host Linux tepercaya, dengan direktori privat di luar repo dan tanpa menampilkan kunci ke terminal. Gunakan nama berkas baru untuk setiap versi.
+
+   ```bash
+   (umask 077; set -C; openssl rand -base64 32 > /secure/itam-vault-v1.key)
+   ```
+
+   Impor hasil ke pengelola rahasia. Gunakan hanya nilai Base64 standar 44 karakter termasuk padding, tanpa baris baru atau spasi. Masukkan secara privat sebagai `ASSET_VAULT_MASTER_KEY` dan tetapkan `ASSET_VAULT_KEY_VERSION=1` pada lingkungan runtime app. Batasi izin .env hanya untuk pemilik. Jangan gunakan kunci JWT atau tanda tangan foto. Jangan lewatkan kunci sebagai argumen CLI, salin ke .env.example atau cetak konfigurasi Compose. Kontainer db hanya menerima pengaturan PostgreSQL.
+
+3. Terapkan migrasi melalui prosedur §4. Uji pemulihan §5.2 di DB terisolasi dengan kunci cadangan dan jalankan `node scripts/rotate-vault.mjs --verify` dalam lingkungan yang sudah berisi DATABASE_URL, kunci dan versi dari backup tersebut. Untuk Node 22 lokal gunakan `node --env-file=.env scripts/rotate-vault.mjs --verify`. Uji pemulihan data sintetis terlebih dahulu. Verifikasi nol baris hanya memeriksa format kunci. Aktifkan akses setelah hasil sesuai dan petugas menyimpan salinan pemulihan.
+4. Gunakan HTTPS melalui Caddy dengan header proxy terpercaya seperti §6. Akses HTTP produksi ditolak kecuali localhost atau loopback. Nonaktifkan pencatatan body, tangkapan layar otomatis, perekaman sesi, tracing payload dan cache pada rute brankas di semua proxy/APM. Pastikan jam server sinkron. Buka **Barang & QR → Brankas** sebagai ADMIN. Bila kunci kosong atau salah format, operasi brankas mengembalikan 503. Jangan membuat kunci pengganti untuk memulihkan data lama.
+
+### Rotasi terencana, contoh versi 1 ke 2
+
+1. Hentikan app dan semua penulis, pertahankan DB aktif. Cadangkan dan verifikasi DB serta simpan kunci lama terpisah. Jalankan verifikasi awal dengan versi lama. Buat kunci baru independen sesuai langkah di atas.
+2. Sediakan hanya untuk proses rotasi `ASSET_VAULT_MASTER_KEY` berisi kunci **baru**, `ASSET_VAULT_KEY_VERSION=2`, `ASSET_VAULT_KEY_V1` berisi kunci **lama**, dan DATABASE_URL. Untuk versi lain gunakan sufiks V diikuti nomor versi asal. Jangan masukkan kunci lama ke konfigurasi tetap app. Jalankan `node scripts/rotate-vault.mjs --rotate` di lingkungan privat itu. Pada Compose, injeksikan variabel lewat pengelola rahasia dan jalankan `docker compose run --rm --no-deps -e ASSET_VAULT_MASTER_KEY -e ASSET_VAULT_KEY_VERSION -e ASSET_VAULT_KEY_V1 app node scripts/rotate-vault.mjs --rotate`.
+3. Skrip memverifikasi semua tag dahulu, lalu mengenkripsi ulang per 50 baris dengan IV baru, mempertahankan revisi dan waktu edit pengguna. Setiap batch menulis audit jumlah. Jika terputus, biarkan layanan berhenti dan jalankan kembali dengan pasangan kunci yang sama. Baris versi tujuan dilewati saat menulis dan tetap diverifikasi. Jika verifikasi gagal, periksa versi, kunci dan integritas data. Bila perlu pulihkan backup pra-rotasi dan versi lama sebagai pasangan.
+4. Cocokkan jumlah hasil verifikasi dengan jumlah baris. Lepas kunci lama dari proses dan jalankan `--verify` dengan hanya kunci baru dan versi 2. Setelah sukses, pasang keduanya di app, aktifkan kembali dan uji akses serta audit. Simpan backup baru. Pertahankan versi lama di tempat terpisah selama masih ada backup lama yang bergantung padanya.
+
+Acuan kriptografi tersedia di [Node.js Crypto](https://nodejs.org/docs/latest-v22.x/api/crypto.html) dan [OWASP Cryptographic Storage](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html).
