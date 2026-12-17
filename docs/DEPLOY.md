@@ -298,3 +298,11 @@ Acuan kriptografi tersedia di [Node.js Crypto](https://nodejs.org/docs/latest-v2
 ## Surat Jalan Satpam (2B-3)
 
 Jalankan `npx.cmd prisma migrate deploy` lalu `npx.cmd prisma generate` sebelum menjalankan versi baru. Atur `COMPANY_NAME` di lingkungan server dan mulai ulang aplikasi. Jika kosong, kop memakai **IT Asset Management (ITAM)**. Perubahan hanya berlaku pada surat baru. Pertahankan sequence `gate_pass_seq` saat pemulihan DB. Nomor global enam digit tidak direset tiap tahun dan perlu ditinjau sebelum mencapai 999999. Kamera nota memerlukan HTTPS atau localhost.
+
+## Persediaan dan IPAM (2B-4)
+
+1. Cadangkan DB dan uji pemulihan di lingkungan terisolasi. Setelah proyeksi DTO aman terpasang, terapkan `20261217140000_stage_2b4_stock_ipam` dengan `npx.cmd prisma migrate deploy`. Jalankan `npx.cmd prisma generate`, bangun server dan SPA, lalu mulai ulang. PostgreSQL menggunakan GiST inet_ops bawaan, indeks parsial dan trigger. Jangan gunakan db push sebagai pengganti migrasi.
+2. Masukkan SKU melalui /admin/consumables lalu catat stok awal lewat IN. Periksa saldo terhadap jumlah masuk dikurangi jumlah keluar. Jurnal tidak bisa diedit, dihapus atau dikosongkan. Buat subnet di /admin/ipam dan pilih IP kosong dari subnet aktif. Jika muncul konflik 409, perbarui saran.
+3. Dengan `JOBS_ENABLED=true`, worker memeriksa LOW_STOCK saat startup dan tiap 15 menit bersama antrean garansi. Lease berlaku 60 detik, maksimal tiga percobaan dengan jeda 15 dan 30 menit. IN_APP ditujukan ke ADMIN aktif. Gunakan konfigurasi Telegram dan webhook WhatsApp yang ada. Kanal tanpa konfigurasi dilewati. Kegagalan kirim tidak membatalkan stok. Setelah gangguan provider, periksa kemungkinan pengiriman ganda sebelum tindak lanjut manual.
+4. Gunakan widget /admin atau POST /api/v1/admin/jobs dengan `{"jobName":"LOW_STOCK"}`. Pantau GET /api/v1/admin/jobs?jobName=LOW_STOCK dan GET /api/v1/admin/notifications?eventType=LOW_STOCK. Pemicu memproses antrean yang sudah jatuh tempo. Uji kanal dengan tujuan uji sebelum memakai tujuan produksi.
+5. Uji akses OFFICER di /m/consumables dan /m/ipam, termasuk retry saat sinyal putus. Bila perlu hentikan mutasi dan scheduler, pertahankan jurnal serta histori IP, lalu perbaiki maju tanpa menghapus migrasi.
