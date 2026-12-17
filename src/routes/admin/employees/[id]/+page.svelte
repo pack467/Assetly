@@ -1,4 +1,5 @@
 <script lang="ts">
+	import AccessMatrix from './AccessMatrix.svelte';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { masterOptions, type Option } from '$lib/client/cmdb';
@@ -172,6 +173,7 @@
 			Memuat profil karyawan...
 		</div>
 	{:else if employee}
+		{#key employee.id}<AccessMatrix employeeId={employee.id} active={employee.isActive} />{/key}
 		<div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
 			<form
 				onsubmit={handleSaveProfile}

@@ -64,6 +64,7 @@
 	let loans = $state<LoanRecord[]>([]);
 	let loading = $state(true);
 	let statusFilter = $state('');
+	let selected = $state<string | null>(null);
 	let overdueOnly = $state(false);
 	let errorMsg = $state('');
 	let successMsg = $state('');
@@ -87,10 +88,15 @@
 			if (statusFilter) params.set('status', statusFilter);
 			if (overdueOnly) params.set('overdueOnly', 'true');
 
-			const res = await fetch(`/api/v1/loans?${params.toString()}`);
+			selected = new URLSearchParams(location.search).get('loanId');
+			const res = await fetch(
+				selected
+					? '/api/v1/loans/' + encodeURIComponent(selected)
+					: `/api/v1/loans?${params.toString()}`
+			);
 			const data = await res.json();
 			if (res.ok) {
-				loans = data.items ?? [];
+				loans = selected ? [data.loan] : (data.items ?? []);
 			} else {
 				errorMsg = data?.error?.message || 'Gagal memuat daftar peminjaman.';
 			}
@@ -188,37 +194,42 @@
 		</div>
 	{/if}
 
-	<form
-		onsubmit={(e) => {
-			e.preventDefault();
-			loadLoans();
-		}}
-		class="flex flex-wrap items-end gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
-	>
-		<div>
-			<label for="ln-status" class="block text-xs font-medium text-slate-600">Status</label>
-			<select
-				id="ln-status"
-				bind:value={statusFilter}
-				class="mt-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-			>
-				<option value="">Semua Status</option>
-				{#each Object.entries(LoanStatusLabels) as [k, label] (k)}
-					<option value={k}>{label}</option>
-				{/each}
-			</select>
-		</div>
-		<label class="flex items-center gap-2 pb-1.5 text-sm text-slate-700">
-			<input type="checkbox" bind:checked={overdueOnly} class="rounded border-slate-300" />
-			<span>Hanya yang Terlambat</span>
-		</label>
-		<button
-			type="submit"
-			class="rounded-lg bg-slate-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-slate-800"
+	{#if selected}<a
+			class="font-medium text-blue-700 underline"
+			href="/admin/loans"
+			data-sveltekit-reload>Semua pinjaman</a
+		>{:else}
+		<form
+			onsubmit={(e) => {
+				e.preventDefault();
+				loadLoans();
+			}}
+			class="flex flex-wrap items-end gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-xs"
 		>
-			Terapkan Filter
-		</button>
-	</form>
+			<div>
+				<label for="ln-status" class="block text-xs font-medium text-slate-600">Status</label>
+				<select
+					id="ln-status"
+					bind:value={statusFilter}
+					class="mt-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+				>
+					<option value="">Semua Status</option>
+					{#each Object.entries(LoanStatusLabels) as [k, label] (k)}
+						<option value={k}>{label}</option>
+					{/each}
+				</select>
+			</div>
+			<label class="flex items-center gap-2 pb-1.5 text-sm text-slate-700">
+				<input type="checkbox" bind:checked={overdueOnly} class="rounded border-slate-300" />
+				<span>Hanya yang Terlambat</span>
+			</label>
+			<button
+				type="submit"
+				class="rounded-lg bg-slate-900 px-4 py-1.5 text-sm font-medium text-white hover:bg-slate-800"
+			>
+				Terapkan Filter
+			</button>
+		</form>{/if}
 
 	<div class="space-y-4">
 		{#if loading}
