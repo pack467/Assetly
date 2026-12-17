@@ -7,7 +7,8 @@ const globalForPrisma = globalThis as unknown as {
 export const prisma =
 	globalForPrisma.prisma ??
 	new PrismaClient({
-		log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error']
+		// Jangan cetak argumen query atau baris gagal CHECK yang dapat memuat materi sensitif.
+		log: process.env.NODE_ENV === 'development' ? ['warn'] : []
 	});
 
 if (process.env.NODE_ENV !== 'production') {

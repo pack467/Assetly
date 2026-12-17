@@ -1,3 +1,4 @@
+import { stripVaultFields, vaultKeys } from '$lib/server/vaultRedaction';
 import { Prisma } from '@prisma/client';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { sha256Hex } from '$lib/shared/sha256';
@@ -44,6 +45,7 @@ export const purchaseFields = [
 	'remoteId'
 ] as const;
 const internalKeys = new Set<string>([
+	...vaultKeys,
 	...technicalFields,
 	...purchaseFields.filter((k) => k !== 'purchasedAt'),
 	'department',
@@ -60,10 +62,10 @@ export function pickFields(value: Record<string, unknown>, keys: readonly string
 
 export function mapProfileDto(actor: PolicyUser, row: Record<string, unknown>) {
 	assertCan(actor, 'cmdb:read');
-	return {
+	return stripVaultFields({
 		...pickFields(row, ['id', 'version', 'departmentId', ...technicalFields]),
 		...(can(actor, 'master:manage') ? pickFields(row, purchaseFields) : {})
-	};
+	});
 }
 
 const NON_ADMIN_REDACTED_EVIDENCE_FIELDS = [

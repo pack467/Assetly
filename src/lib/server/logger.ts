@@ -4,6 +4,17 @@ export const logger = pino({
 	level: process.env.LOG_LEVEL || 'info',
 	redact: {
 		paths: [
+			'totpCode',
+			'secretValue',
+			'ASSET_VAULT_MASTER_KEY',
+			'ciphertext',
+			'authTag',
+			'iv',
+			'req.body',
+			'body',
+			'*.secretValue',
+			'*.totpCode',
+			'*.password',
 			'password',
 			'passwordHash',
 			'accessToken',

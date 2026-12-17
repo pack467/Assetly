@@ -13,6 +13,9 @@ export type PolicyAction =
 	| 'master:manage'
 	| 'department:lookup'
 	| 'cmdb:read'
+	| 'asset_secret:metadata'
+	| 'asset_secret:write'
+	| 'asset_secret:reveal'
 	| 'loan:create'
 	| 'loan:approve'
 	| 'loan:cancel'
@@ -77,6 +80,10 @@ export function can(
 			return role === 'ADMIN' || role === 'OFFICER' || role === 'BORROWER';
 
 		// Kelola user, kategori, lokasi, barang, impor CSV, cetak QR: Hanya ADMIN
+		case 'asset_secret:metadata':
+		case 'asset_secret:write':
+		case 'asset_secret:reveal':
+			return role === 'ADMIN' && user.isActive === true;
 		case 'master:manage':
 			return role === 'ADMIN';
 

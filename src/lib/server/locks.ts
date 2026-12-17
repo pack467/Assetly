@@ -4,7 +4,15 @@ export type GlobalGuardName =
 	'user_last_admin_guard' | 'asset_code_seq' | 'ticket_code_seq' | 'job_runner_guard';
 
 type LockNamespace =
-	'sync_op' | 'guard' | 'user' | 'shift_user' | 'loan' | 'ticket' | 'master' | 'evidence';
+	| 'sync_op'
+	| 'guard'
+	| 'user'
+	| 'shift_user'
+	| 'loan'
+	| 'ticket'
+	| 'master'
+	| 'asset_secret'
+	| 'evidence';
 type TrackedNamespace = LockNamespace | 'asset_row';
 
 const LOCK_LEVEL_BY_NAMESPACE: Record<TrackedNamespace, number> = {
@@ -15,6 +23,7 @@ const LOCK_LEVEL_BY_NAMESPACE: Record<TrackedNamespace, number> = {
 	loan: 3,
 	ticket: 3,
 	master: 3,
+	asset_secret: 3,
 	evidence: 4,
 	asset_row: 5
 };
@@ -27,6 +36,7 @@ const NAMESPACE_TIEBREAKER: Record<TrackedNamespace, number> = {
 	loan: 31,
 	ticket: 32,
 	master: 33,
+	asset_secret: 36,
 	evidence: 40,
 	asset_row: 50
 };
@@ -104,7 +114,7 @@ export function trackAssetRowLockInTest(tx: DbTx, assetId: string): void {
  *   L0: sync_op     (lockSyncOp)
  *   L1: guard       (lockGlobalGuard)
  *   L2: user        (lockUsers — selalu diurutkan userId ASC)
- *   L3: shift_user  (lockShiftForUser) / loan (lockLoan) / ticket / master
+ *   L3: shift_user  (lockShiftForUser) / loan (lockLoan) / ticket / master / asset_secret
  *   L4: evidence    (lockEvidences — selalu diurutkan evidenceId ASC)
  *   L5: row lock Asset melalui updateMany berurutan assetId ASC
  *
@@ -165,6 +175,10 @@ export async function lockTicket(tx: DbTx, ticketId: string): Promise<void> {
 
 export async function lockMasters(tx: DbTx, keys: Iterable<string>) {
 	for (const key of uniqueSortedKeys(keys)) await acquireAdvisoryXactLock(tx, 'master', key);
+}
+
+export async function lockAssetSecret(tx: DbTx, assetId: string) {
+	await acquireAdvisoryXactLock(tx, 'asset_secret', assetId.trim());
 }
 
 /** L4: Kunci satu atau beberapa foto bukti (Evidence) dalam urutan kanonis evidenceId ASC. */

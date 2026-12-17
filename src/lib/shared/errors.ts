@@ -1,6 +1,7 @@
 import { isHttpError, json } from '@sveltejs/kit';
 import { Prisma } from '@prisma/client';
 import { ZodError } from 'zod';
+import { stripVaultFields } from '$lib/server/vaultRedaction';
 import { logger } from '$lib/server/logger';
 
 export type ErrorCode =
@@ -192,7 +193,7 @@ export function toErrorResponse(err: unknown): Response {
 				error: {
 					code: err.code,
 					message: err.message,
-					...(err.details ? { details: err.details } : {})
+					...(err.details ? { details: stripVaultFields(err.details) } : {})
 				}
 			},
 			{
