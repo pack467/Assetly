@@ -1,5 +1,69 @@
-import type { PolicyUser } from '$lib/server/policy';
+import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { sha256Hex } from '$lib/shared/sha256';
+
+// Kolom kontrak M0–2A. Kolom Prisma baru harus diizinkan secara eksplisit.
+export const ordinaryAssetSelect = {
+	id: true,
+	code: true,
+	qrToken: true,
+	name: true,
+	categoryId: true,
+	serialNumber: true,
+	status: true,
+	homeLocationId: true,
+	photoUrl: true,
+	purchasedAt: true,
+	notes: true,
+	lastMaintenanceAt: true,
+	nextMaintenanceAt: true,
+	version: true,
+	createdAt: true,
+	updatedAt: true
+} as const;
+
+export const technicalFields = [
+	'cpu',
+	'ramGb',
+	'ramType',
+	'storageGb',
+	'storageType',
+	'os',
+	'osEdition',
+	'hostname',
+	'macAddress',
+	'warrantyStartsAt',
+	'warrantyExpiresAt'
+] as const;
+export const purchaseFields = [
+	'supplierId',
+	'poNumber',
+	'purchasePrice',
+	'purchasedAt',
+	'remoteProvider',
+	'remoteId'
+] as const;
+const internalKeys = new Set<string>([
+	...technicalFields,
+	...purchaseFields.filter((k) => k !== 'purchasedAt'),
+	'department',
+	'departmentId',
+	'supplier',
+	'vendor',
+	'serviceContact',
+	'profile'
+]);
+
+export function pickFields(value: Record<string, unknown>, keys: readonly string[]) {
+	return Object.fromEntries(keys.filter((k) => Object.hasOwn(value, k)).map((k) => [k, value[k]]));
+}
+
+export function mapProfileDto(actor: PolicyUser, row: Record<string, unknown>) {
+	assertCan(actor, 'cmdb:read');
+	return {
+		...pickFields(row, ['id', 'version', 'departmentId', ...technicalFields]),
+		...(can(actor, 'master:manage') ? pickFields(row, purchaseFields) : {})
+	};
+}
 
 const NON_ADMIN_REDACTED_EVIDENCE_FIELDS = [
 	'riskLevel',
@@ -58,7 +122,7 @@ function mapNestedLocationSummaryDto(
 }
 
 function stripForbiddenKeysDeep<T>(actor: PolicyUser | null | undefined, value: T): T {
-	if (isAdmin(actor) || value === null || typeof value !== 'object') {
+	if (value === null || typeof value !== 'object') {
 		return value;
 	}
 	if (value instanceof Date) {
@@ -69,7 +133,7 @@ function stripForbiddenKeysDeep<T>(actor: PolicyUser | null | undefined, value: 
 	}
 	const out: Record<string, unknown> = {};
 	for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-		if (NON_ADMIN_FORBIDDEN_KEYS_DEEP.has(k)) {
+		if (internalKeys.has(k) || (!isAdmin(actor) && NON_ADMIN_FORBIDDEN_KEYS_DEEP.has(k))) {
 			continue;
 		}
 		out[k] = stripForbiddenKeysDeep(actor, v);
@@ -143,17 +207,21 @@ export function mapAssetRecordDto<T extends Record<string, unknown> | null | und
 	const existingHash = typeof asset.qrTokenHash === 'string' ? asset.qrTokenHash : null;
 	const qrTokenHash = existingHash ?? (rawQrToken ? sha256Hex(rawQrToken) : undefined);
 
-	if (isAdmin(actor)) {
-		return {
-			...asset,
-			...(qrTokenHash ? { qrTokenHash } : {})
-		} as T;
-	}
-
-	const clone: Record<string, unknown> = {
-		...asset,
-		...(qrTokenHash ? { qrTokenHash } : {})
-	};
+	const clone = pickFields(asset, [
+		...Object.keys(ordinaryAssetSelect),
+		'category',
+		'homeLocation',
+		'accessories',
+		'currentHolder',
+		'activeMaintenance',
+		'activeLoanItem',
+		'qrSvg',
+		'loanItems',
+		'allowedActions',
+		'requiresApproval'
+	]);
+	if (qrTokenHash) clone.qrTokenHash = qrTokenHash;
+	if (isAdmin(actor)) return stripForbiddenKeysDeep(actor, clone) as T;
 	delete clone.qrToken;
 	delete clone.qrSvg;
 	delete clone.loanItems;
@@ -169,7 +237,7 @@ export function mapAssetRecordDto<T extends Record<string, unknown> | null | und
 		clone.activeLoanItem = null;
 	}
 
-	return clone as T;
+	return stripForbiddenKeysDeep(actor, clone) as T;
 }
 
 export function mapAssetListResponseDto<T extends { items: Array<Record<string, unknown>> }>(
@@ -177,9 +245,9 @@ export function mapAssetListResponseDto<T extends { items: Array<Record<string, 
 	payload: T
 ): T {
 	return {
-		...payload,
+		...stripForbiddenKeysDeep(actor, pickFields(payload, ['pagination'])),
 		items: payload.items.map((item) => mapAssetRecordDto(actor, item))
-	};
+	} as T;
 }
 
 export function mapAssetDetailResponseDto<T extends { asset: Record<string, unknown> }>(
@@ -187,9 +255,9 @@ export function mapAssetDetailResponseDto<T extends { asset: Record<string, unkn
 	payload: T
 ): T {
 	return {
-		...payload,
+		...stripForbiddenKeysDeep(actor, pickFields(payload, ['allowedActions'])),
 		asset: mapAssetRecordDto(actor, payload.asset)
-	};
+	} as T;
 }
 
 export function mapAssetScanResponseDto<
@@ -204,10 +272,20 @@ export function mapAssetScanResponseDto<
 		payload.activeLoanItem.borrowerId !== actor.id;
 
 	return {
-		...payload,
+		...stripForbiddenKeysDeep(
+			actor,
+			pickFields(payload, [
+				'allowedActions',
+				'currentHolder',
+				'requiresApproval',
+				'activeMaintenance'
+			])
+		),
 		asset: mapAssetRecordDto(actor, payload.asset),
-		activeLoanItem: hideOtherBorrowerActiveLoan ? null : payload.activeLoanItem
-	};
+		activeLoanItem: hideOtherBorrowerActiveLoan
+			? null
+			: stripForbiddenKeysDeep(actor, payload.activeLoanItem)
+	} as T;
 }
 
 export function mapLoanRecordDto<T extends Record<string, unknown> | null | undefined>(

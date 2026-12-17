@@ -1,3 +1,4 @@
+import { ordinaryAssetSelect } from '$lib/server/dto';
 import { Prisma, type LoanStatus } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { DEFAULT_TX_OPTIONS, runInTx, writeAuditLog, type DbTx } from '$lib/server/audit';
@@ -30,12 +31,7 @@ const LOAN_DETAIL_INCLUDE = {
 	},
 	items: {
 		include: {
-			asset: {
-				include: {
-					category: true,
-					homeLocation: true
-				}
-			},
+			asset: { select: { ...ordinaryAssetSelect, category: true, homeLocation: true } },
 			checkoutEvidence: {
 				include: { location: true }
 			},
@@ -448,7 +444,7 @@ export async function returnLoanItem(
 		where: { id: loanItemId },
 		include: {
 			loan: true,
-			asset: true,
+			asset: { select: ordinaryAssetSelect },
 			accessoryChecks: true
 		}
 	});
@@ -565,7 +561,7 @@ export async function returnLoanItem(
 			where: { id: loanItemId },
 			include: {
 				loan: true,
-				asset: true
+				asset: { select: ordinaryAssetSelect }
 			}
 		});
 		if (!freshItem) {
@@ -794,7 +790,7 @@ export async function approveLoan(
 
 	const existing = await prisma.loan.findUnique({
 		where: { id: loanId },
-		include: { items: { include: { asset: true } } }
+		include: { items: { include: { asset: { select: ordinaryAssetSelect } } } }
 	});
 	if (!existing) {
 		throw new AppError('NOT_FOUND', 'Peminjaman tidak ditemukan.');
@@ -922,7 +918,7 @@ export async function rejectLoan(
 
 	const existing = await prisma.loan.findUnique({
 		where: { id: loanId },
-		include: { items: { include: { asset: true } } }
+		include: { items: { include: { asset: { select: ordinaryAssetSelect } } } }
 	});
 	if (!existing) {
 		throw new AppError('NOT_FOUND', 'Peminjaman tidak ditemukan.');
@@ -1039,7 +1035,7 @@ export async function cancelLoan(
 
 	const existing = await prisma.loan.findUnique({
 		where: { id: loanId },
-		include: { items: { include: { asset: true } } }
+		include: { items: { include: { asset: { select: ordinaryAssetSelect } } } }
 	});
 	if (!existing) {
 		throw new AppError('NOT_FOUND', 'Peminjaman tidak ditemukan.');
@@ -1062,7 +1058,7 @@ export async function cancelLoan(
 
 		const freshLoan = await tx.loan.findUnique({
 			where: { id: loanId },
-			include: { items: { include: { asset: true } } }
+			include: { items: { include: { asset: { select: ordinaryAssetSelect } } } }
 		});
 		if (!freshLoan) {
 			throw new AppError('NOT_FOUND', 'Peminjaman tidak ditemukan.');

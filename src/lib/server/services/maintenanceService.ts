@@ -1,3 +1,4 @@
+import { ordinaryAssetSelect } from '$lib/server/dto';
 import { Prisma, type MaintenanceKind, type MaintenanceStatus } from '@prisma/client';
 import type { z } from 'zod';
 import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
@@ -14,12 +15,7 @@ import type {
 } from '$lib/shared/schemas/maintenance';
 
 const MAINTENANCE_TICKET_INCLUDE = {
-	asset: {
-		include: {
-			category: true,
-			homeLocation: true
-		}
-	},
+	asset: { select: { ...ordinaryAssetSelect, category: true, homeLocation: true } },
 	openedBy: {
 		select: { id: true, name: true, email: true, role: true }
 	},
@@ -251,7 +247,7 @@ export async function startMaintenanceTicket(
 
 		const existing = await tx.maintenanceTicket.findUnique({
 			where: { id: ticketId },
-			include: { asset: true }
+			include: { asset: { select: ordinaryAssetSelect } }
 		});
 		if (!existing) {
 			throw new AppError('NOT_FOUND', 'Tiket perbaikan tidak ditemukan.');
@@ -423,9 +419,7 @@ export async function completeMaintenanceTicket(
 		const existing = await tx.maintenanceTicket.findUnique({
 			where: { id: ticketId },
 			include: {
-				asset: {
-					include: { category: true }
-				}
+				asset: { select: { ...ordinaryAssetSelect, category: true } }
 			}
 		});
 		if (!existing) {

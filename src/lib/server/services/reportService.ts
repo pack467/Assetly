@@ -1,3 +1,4 @@
+import { ordinaryAssetSelect } from '$lib/server/dto';
 import ExcelJS from 'exceljs';
 import type { Prisma } from '@prisma/client';
 import type { z } from 'zod';
@@ -385,9 +386,7 @@ export async function buildReportDataset(
 			skip,
 			take,
 			include: {
-				asset: {
-					include: { category: true, homeLocation: true }
-				},
+				asset: { select: { ...ordinaryAssetSelect, category: true, homeLocation: true } },
 				loan: {
 					include: { borrower: { select: { name: true, email: true } } }
 				}
@@ -454,7 +453,7 @@ export async function buildReportDataset(
 			skip,
 			take,
 			include: {
-				asset: { include: { category: true } },
+				asset: { select: { ...ordinaryAssetSelect, category: true } },
 				openedBy: { select: { name: true } }
 			}
 		});

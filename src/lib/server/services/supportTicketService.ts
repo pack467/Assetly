@@ -1,3 +1,4 @@
+import { ordinaryAssetSelect } from '$lib/server/dto';
 import { Prisma, type SupportTicketSource, type SupportTicketStatus } from '@prisma/client';
 import type { z } from 'zod';
 import { DEFAULT_TX_OPTIONS, writeAuditLog, type DbTx } from '$lib/server/audit';
@@ -43,12 +44,7 @@ function buildSupportTicketInclude(includePrivateFollowups: boolean) {
 		assignedTo: {
 			select: { id: true, name: true, email: true, role: true }
 		},
-		asset: {
-			include: {
-				category: true,
-				homeLocation: true
-			}
-		},
+		asset: { select: { ...ordinaryAssetSelect, category: true, homeLocation: true } },
 		location: true,
 		maintenanceTicket: {
 			select: {

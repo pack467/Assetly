@@ -57,3 +57,14 @@ Dokumen ini mencatat semua keputusan terbuka pada **Bagian 21 `PROJECT_SPEC.md`*
 9. **Ruang Lingkup Barang Keluar pada Penutupan Shift (`BR-12` & `R-11`):**
    - Pada ruang layanan/gudang IT bersama, tanggung jawab pengawasan fisik barang keluar berpindah lintas petugas antar-shift (bukan hanya barang yang dicatat keluar oleh satu petugas). Oleh karena itu, `getActiveOutstandingLoanItems` di `src/lib/server/services/shiftService.ts` secara sadar menampilkan **seluruh `LoanItem` aktif yang belum dikembalikan di seluruh sistem** (`returnedAt IS NULL`, `Loan.status = 'ACTIVE'`, dan `Asset.status NOT IN ('LOST', 'RETIRED')`) saat penutupan shift (`BR-12`).
    - Untuk meringankan pengisian oleh petugas, setiap baris otomatis mengisi penanggung jawab bawaan (`defaultResponsibleUserId`) dengan pemegang sah terkini (`Loan.borrowerId`, termasuk hasil perpindahan serah terima dua pihak), sehingga petugas cukup memverifikasi dan mencatat keterangan serah jaga bagi petugas shift berikutnya.
+
+## 3. Keputusan Tahap 2B yang disetujui
+
+- K1 — Department opsional pada User dan Asset, satu pemasok dan profil utama. Harga IDR, PO, remoteId dan kontak vendor khusus ADMIN. Relasi departemen-lokasi, multi-PT dan custody ditunda ke 2C.
+- K2 (2B-2) — Vault web ADMIN, satu nilai aktif per aset dan jenis (BITLOCKER_RECOVERY_KEY, BIOS_UEFI_PASSWORD, LOCAL_ADMIN), TOTP baru dan kode alasan tiap tulis/buka.
+- K3 (2B-3) — Satu aset dan satu perjalanan per tiket, OUT/IN terpisah SJ-YYYY-NNNNNN, tiga tanda tangan basah. COMPANY_NAME opsional, default IT Asset Management (ITAM). REPAIRED perlu serial dan IN. RETIRED boleh tanpa IN dengan hasil eksplisit bila barang tidak kembali.
+- K4 (2B-4) — Saldo bulat per SKU. ADMIN master/IN/reverse, OFFICER boleh OUT, rendah saat saldo ≤ minimum termasuk nol. Semua mutasi 2B online.
+- K5 — Satu pengingat per tanggal akhir garansi pada H-30 hingga H-0 Asia/Jakarta, IN_APP per ADMIN aktif serta Telegram dan WhatsApp tim sesuai konfigurasi.
+- K6 (2B-4) — IPv4 global /8–/30 tanpa overlap atau IP ganda antar-cabang, VLAN 1–4094 sebagai metadata. ADMIN mengelola dan OFFICER membaca termasuk /m/ipam. IPv6 ditunda.
+
+Pada 2B-1, `department:lookup` dan `cmdb:read` untuk ADMIN dan OFFICER. Master, pembelian dan mutasi memakai `master:manage`. Aksi lama tetap berlaku.

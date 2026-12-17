@@ -11,6 +11,8 @@ export interface PolicyUser {
 export type PolicyAction =
 	| 'asset:read'
 	| 'master:manage'
+	| 'department:lookup'
+	| 'cmdb:read'
 	| 'loan:create'
 	| 'loan:approve'
 	| 'loan:cancel'
@@ -146,6 +148,8 @@ export function can(
 		// (`ticket:create` dipertahankan utuh; `maintenance:create` ditambahkan sebagai alias setara untuk M5/2A)
 		case 'ticket:create':
 		case 'maintenance:create':
+		case 'department:lookup':
+		case 'cmdb:read':
 		case 'maintenance:read':
 			return role === 'ADMIN' || role === 'OFFICER';
 

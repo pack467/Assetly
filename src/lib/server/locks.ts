@@ -3,7 +3,8 @@ import type { DbTx } from '$lib/server/audit';
 export type GlobalGuardName =
 	'user_last_admin_guard' | 'asset_code_seq' | 'ticket_code_seq' | 'job_runner_guard';
 
-type LockNamespace = 'sync_op' | 'guard' | 'user' | 'shift_user' | 'loan' | 'ticket' | 'evidence';
+type LockNamespace =
+	'sync_op' | 'guard' | 'user' | 'shift_user' | 'loan' | 'ticket' | 'master' | 'evidence';
 type TrackedNamespace = LockNamespace | 'asset_row';
 
 const LOCK_LEVEL_BY_NAMESPACE: Record<TrackedNamespace, number> = {
@@ -13,6 +14,7 @@ const LOCK_LEVEL_BY_NAMESPACE: Record<TrackedNamespace, number> = {
 	shift_user: 3,
 	loan: 3,
 	ticket: 3,
+	master: 3,
 	evidence: 4,
 	asset_row: 5
 };
@@ -24,6 +26,7 @@ const NAMESPACE_TIEBREAKER: Record<TrackedNamespace, number> = {
 	shift_user: 30,
 	loan: 31,
 	ticket: 32,
+	master: 33,
 	evidence: 40,
 	asset_row: 50
 };
@@ -101,7 +104,7 @@ export function trackAssetRowLockInTest(tx: DbTx, assetId: string): void {
  *   L0: sync_op     (lockSyncOp)
  *   L1: guard       (lockGlobalGuard)
  *   L2: user        (lockUsers — selalu diurutkan userId ASC)
- *   L3: shift_user  (lockShiftForUser) / loan (lockLoan)
+ *   L3: shift_user  (lockShiftForUser) / loan (lockLoan) / ticket / master
  *   L4: evidence    (lockEvidences — selalu diurutkan evidenceId ASC)
  *   L5: row lock Asset melalui updateMany berurutan assetId ASC
  *
@@ -158,6 +161,10 @@ export async function lockLoan(tx: DbTx, loanId: string): Promise<void> {
 /** L3c: Kunci mutasi siklus hidup satu tiket (MaintenanceTicket / SupportTicket) sebelum menyentuh Evidence (L4) atau Asset (L5). */
 export async function lockTicket(tx: DbTx, ticketId: string): Promise<void> {
 	await acquireAdvisoryXactLock(tx, 'ticket', ticketId.trim());
+}
+
+export async function lockMasters(tx: DbTx, keys: Iterable<string>) {
+	for (const key of uniqueSortedKeys(keys)) await acquireAdvisoryXactLock(tx, 'master', key);
 }
 
 /** L4: Kunci satu atau beberapa foto bukti (Evidence) dalam urutan kanonis evidenceId ASC. */

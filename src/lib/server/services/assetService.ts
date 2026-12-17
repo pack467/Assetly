@@ -1,3 +1,4 @@
+import { ordinaryAssetSelect, mapAssetRecordDto } from '$lib/server/dto';
 import { randomBytes, randomUUID } from 'node:crypto';
 import QRCode from 'qrcode';
 import { Prisma, type AssetStatus } from '@prisma/client';
@@ -169,7 +170,8 @@ export async function listAssets(
 			orderBy: [{ createdAt: 'desc' }],
 			skip,
 			take: pageSize,
-			include: {
+			select: {
+				...ordinaryAssetSelect,
 				category: true,
 				homeLocation: true,
 				accessories: true,
@@ -264,7 +266,8 @@ export async function getAssetDetail(actor: PolicyUser | null | undefined, id: s
 
 	const asset = await prisma.asset.findUnique({
 		where: { id },
-		include: {
+		select: {
+			...ordinaryAssetSelect,
 			category: true,
 			homeLocation: true,
 			accessories: true,
@@ -334,6 +337,7 @@ export async function getAssetScanInfo(
 	assertCan(actor, 'asset:read');
 
 	const scanInclude = {
+		...ordinaryAssetSelect,
 		category: true,
 		homeLocation: true,
 		accessories: true,
@@ -359,7 +363,7 @@ export async function getAssetScanInfo(
 	const asset = lookup.qrToken
 		? await prisma.asset.findUnique({
 				where: { qrToken: lookup.qrToken },
-				include: scanInclude
+				select: scanInclude
 			})
 		: await prisma.asset.findFirst({
 				where: {
@@ -368,7 +372,7 @@ export async function getAssetScanInfo(
 						{ serialNumber: { equals: lookup.code?.trim() ?? '', mode: 'insensitive' } }
 					]
 				},
-				include: scanInclude
+				select: scanInclude
 			});
 
 	if (!asset) {
@@ -532,11 +536,7 @@ export async function createAsset(
 							}
 						: {})
 				},
-				include: {
-					category: true,
-					homeLocation: true,
-					accessories: true
-				}
+				select: { ...ordinaryAssetSelect, category: true, homeLocation: true, accessories: true }
 			});
 
 			await writeAuditLog(tx, {
@@ -562,7 +562,7 @@ export async function createAsset(
 		throw err;
 	}
 
-	return { asset: created };
+	return { asset: mapAssetRecordDto(actor, created) };
 }
 
 export async function updateAsset(
@@ -680,11 +680,7 @@ export async function updateAsset(
 
 			const asset = await tx.asset.findUniqueOrThrow({
 				where: { id },
-				include: {
-					category: true,
-					homeLocation: true,
-					accessories: true
-				}
+				select: { ...ordinaryAssetSelect, category: true, homeLocation: true, accessories: true }
 			});
 
 			await writeAuditLog(tx, {
@@ -718,7 +714,7 @@ export async function updateAsset(
 			throw err;
 		});
 
-	return { asset: updated };
+	return { asset: mapAssetRecordDto(actor, updated) };
 }
 
 export async function changeAssetSpecialStatus(
@@ -931,7 +927,7 @@ export async function changeAssetSpecialStatus(
 			throw err;
 		});
 
-	return { asset: updated };
+	return { asset: mapAssetRecordDto(actor, updated) };
 }
 
 export async function reprintAssetQr(
@@ -945,7 +941,7 @@ export async function reprintAssetQr(
 
 	const existing = await prisma.asset.findUnique({
 		where: { id },
-		include: { category: true, homeLocation: true }
+		select: { ...ordinaryAssetSelect, category: true, homeLocation: true }
 	});
 	if (!existing) {
 		throw new AppError('NOT_FOUND', 'Barang tidak ditemukan.');
@@ -958,7 +954,7 @@ export async function reprintAssetQr(
 			? await tx.asset.update({
 					where: { id },
 					data: { qrToken: newQrToken, version: { increment: 1 } },
-					include: { category: true, homeLocation: true }
+					select: { ...ordinaryAssetSelect, category: true, homeLocation: true }
 				})
 			: existing;
 
