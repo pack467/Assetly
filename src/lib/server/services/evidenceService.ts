@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Prisma, type EvidencePurpose } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { writeAuditLog, type DbTx } from '$lib/server/audit';
@@ -15,6 +16,19 @@ import { AppError } from '$lib/shared/errors';
 import type { z } from 'zod';
 import type { uploadEvidenceMetaSchema } from '$lib/shared/schemas/loan';
 
+const STAGE_2C_EVIDENCE_PURPOSES = new Set<string>([
+	'CUSTODY_ISSUE',
+	'CUSTODY_RETURN',
+	'CUSTODY_SERVICE_IN',
+	'CUSTODY_SERVICE_OUT',
+	'CUSTODY_DAMAGE',
+	'PM_EXECUTION'
+]);
+
+export function isStage2cEvidencePurpose(purpose: string | null | undefined): boolean {
+	return Boolean(purpose && STAGE_2C_EVIDENCE_PURPOSES.has(purpose));
+}
+
 export async function uploadEvidence(
 	actor: PolicyUser | null | undefined,
 	params: {
@@ -28,7 +42,19 @@ export async function uploadEvidence(
 	const currentUser = actor;
 	const { meta, fileBuffer } = params;
 	if (meta.purpose === 'MAINTENANCE') assertCan(actor, 'maintenance:manage');
+	if (isStage2cEvidencePurpose(meta.purpose)) {
+		assertCan(actor, 'evidence2c:upload', { purpose: meta.purpose });
+	}
 	const clientEvidenceKey = meta.clientEvidenceKey?.trim() || null;
+
+	// BR-04 & §4.4: Foto bukti hanya boleh diambil lewat kamera aplikasi. Validasi juga sebelum replay.
+	if (meta.captureSource.toUpperCase() !== 'CAMERA') {
+		throw new AppError(
+			'VALIDATION_ERROR',
+			'Foto bukti hanya boleh diambil langsung dari kamera aplikasi. Unggah dari galeri ditolak (BR-04).',
+			{ captureSource: meta.captureSource }
+		);
+	}
 
 	// R-06: Idempotensi terhadap retry unggah foto saat sinyal terputus — kembalikan Evidence yang sudah tersimpan tanpa menulis file ganda
 	if (clientEvidenceKey) {
@@ -42,7 +68,11 @@ export async function uploadEvidence(
 					'Kunci bukti foto (clientEvidenceKey) sudah digunakan oleh pengguna lain.'
 				);
 			}
-			if (existingByKey.purpose !== meta.purpose || existingByKey.purgedAt)
+			if (
+				existingByKey.purpose !== meta.purpose ||
+				existingByKey.purgedAt ||
+				existingByKey.purgePendingAt
+			)
 				throw new AppError('DUPLICATE_OPERATION', 'Kunci foto tidak bisa digunakan kembali.');
 			const existingSigned = createEvidenceSignedUrl(existingByKey.id, existingByKey.imageKey);
 			return {
@@ -52,15 +82,6 @@ export async function uploadEvidence(
 				idempotentReplay: true
 			};
 		}
-	}
-
-	// BR-04: Foto bukti hanya boleh diambil lewat kamera aplikasi. Unggah dari galeri ditolak.
-	if (meta.captureSource.toUpperCase() !== 'CAMERA') {
-		throw new AppError(
-			'VALIDATION_ERROR',
-			'Foto bukti hanya boleh diambil langsung dari kamera aplikasi. Unggah dari galeri ditolak (BR-04).',
-			{ captureSource: meta.captureSource }
-		);
 	}
 
 	// Bagian 9.1 & 12: Validasi tipe JPEG (magic bytes) dan ukuran <= 5 MB
@@ -169,6 +190,7 @@ export async function uploadEvidence(
 		);
 	}
 
+	const contentSha256 = createHash('sha256').update(fileBuffer).digest('hex');
 	const imageKey = generateEvidenceImageKey(meta.purpose);
 	await savePrivateEvidenceFile(imageKey, fileBuffer);
 
@@ -179,6 +201,7 @@ export async function uploadEvidence(
 				data: {
 					purpose: meta.purpose,
 					imageKey,
+					contentSha256,
 					userId: currentUser.id,
 					clientEvidenceKey,
 					takenAtDevice,
@@ -245,7 +268,8 @@ export async function uploadEvidence(
 				raceExisting &&
 				raceExisting.userId === currentUser.id &&
 				raceExisting.purpose === meta.purpose &&
-				!raceExisting.purgedAt
+				!raceExisting.purgedAt &&
+				!raceExisting.purgePendingAt
 			) {
 				const raceSigned = createEvidenceSignedUrl(raceExisting.id, raceExisting.imageKey);
 				return {
@@ -291,11 +315,29 @@ export async function getEvidenceDetail(actor: PolicyUser | null | undefined, ev
 	const { receiptTicket, ...evidence } = found;
 	if (receiptTicket || evidence.purpose === 'MAINTENANCE') {
 		assertCan(actor, 'maintenance:manage');
-		if (evidence.purgedAt)
+		if (evidence.purgedAt || evidence.purgePendingAt)
 			throw new AppError('NOT_FOUND', 'Foto nota telah dihapus sesuai retensi BR-18.');
+	}
+	if (isStage2cEvidencePurpose(evidence.purpose)) {
+		assertCan(actor, 'evidence2c:read', {
+			purpose: evidence.purpose,
+			uploaderId: evidence.userId
+		});
+		if (evidence.purgedAt || evidence.purgePendingAt) {
+			throw new AppError(
+				'NOT_FOUND',
+				'Berkas fisik foto bukti telah dihapus sesuai kebijakan masa retensi (BR-18).'
+			);
+		}
 	}
 	if (currentUser.role === 'BORROWER' && evidence.userId !== currentUser.id) {
 		throw new AppError('FORBIDDEN', 'Anda tidak memiliki akses ke bukti foto ini.');
+	}
+	if (evidence.purgedAt || evidence.purgePendingAt) {
+		throw new AppError(
+			'NOT_FOUND',
+			'Berkas fisik foto bukti telah dihapus sesuai kebijakan masa retensi (BR-18).'
+		);
 	}
 
 	const signedUrl = createEvidenceSignedUrl(evidence.id, evidence.imageKey);
@@ -318,6 +360,7 @@ async function verifyEvidenceNotReferencedInDb(tx: DbTx, evidenceIds: string[]):
 		usedInHandover,
 		usedInSupportTicket,
 		usedInTicketFollowup,
+		usedInCustodyEvent,
 		usedInShiftCloseRows
 	] = await Promise.all([
 		tx.maintenanceTicket.findFirst({
@@ -351,6 +394,12 @@ async function verifyEvidenceNotReferencedInDb(tx: DbTx, evidenceIds: string[]):
 			where: { evidenceId: { in: evidenceIds } },
 			select: { id: true, evidenceId: true }
 		}),
+		tx.custodyEvent.findFirst({
+			where: {
+				OR: [{ evidenceId: { in: evidenceIds } }, { damageEvidenceId: { in: evidenceIds } }]
+			},
+			select: { id: true, evidenceId: true, damageEvidenceId: true }
+		}),
 		tx.$queryRaw<Array<{ id: string; evidenceId: string }>>`
 			SELECT "id", ("after"->>'evidenceId') AS "evidenceId"
 			FROM "AuditLog"
@@ -368,6 +417,7 @@ async function verifyEvidenceNotReferencedInDb(tx: DbTx, evidenceIds: string[]):
 		usedInHandover ||
 		usedInSupportTicket ||
 		usedInTicketFollowup ||
+		usedInCustodyEvent ||
 		usedInShiftClose
 	) {
 		const duplicateId =
@@ -378,6 +428,8 @@ async function verifyEvidenceNotReferencedInDb(tx: DbTx, evidenceIds: string[]):
 			usedInHandover?.evidenceId ??
 			usedInSupportTicket?.evidenceId ??
 			usedInTicketFollowup?.evidenceId ??
+			usedInCustodyEvent?.evidenceId ??
+			usedInCustodyEvent?.damageEvidenceId ??
 			usedInShiftClose?.evidenceId ??
 			evidenceIds[0];
 		throw new AppError(
@@ -517,10 +569,10 @@ export async function validateMultiPurposeEvidencesUnused(
 
 	for (const entry of params.entries) {
 		const ev = evMap.get(entry.evidenceId.trim());
-		if (!ev || ev.purgedAt) {
+		if (!ev || ev.purgedAt || ev.purgePendingAt) {
 			throw new AppError(
 				'EVIDENCE_REQUIRED',
-				`Data foto bukti ${entry.actionLabel} tidak ditemukan.`,
+				`Data foto bukti ${entry.actionLabel} tidak ditemukan atau telah dihapus sesuai retensi.`,
 				{ evidenceId: entry.evidenceId }
 			);
 		}

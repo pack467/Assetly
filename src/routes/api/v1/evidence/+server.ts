@@ -3,7 +3,7 @@ import type { RequestHandler } from './$types';
 import { getSafeClientIp } from '$lib/server/http/clientIp';
 import { mapEvidenceResponseDto } from '$lib/server/dto';
 import { assertCan } from '$lib/server/policy';
-import { uploadEvidence } from '$lib/server/services/evidenceService';
+import { isStage2cEvidencePurpose, uploadEvidence } from '$lib/server/services/evidenceService';
 import { MAX_EVIDENCE_BYTES } from '$lib/server/storage';
 import { MAX_EVIDENCE_BASE64_CHARS, uploadEvidenceMetaSchema } from '$lib/shared/schemas/loan';
 import { AppError, toErrorResponse } from '$lib/shared/errors';
@@ -56,11 +56,12 @@ export const POST: RequestHandler = async (event) => {
 			const rawLng = formData.get('longitude');
 			const rawAcc = formData.get('accuracyM');
 
+			const rawPurpose = String(formData.get('purpose') ?? '');
+			const requiresExplicitCamera =
+				rawPurpose === 'MAINTENANCE' || isStage2cEvidencePurpose(rawPurpose);
 			const meta = uploadEvidenceMetaSchema.parse({
 				purpose: formData.get('purpose'),
-				captureSource:
-					formData.get('captureSource') ??
-					(formData.get('purpose') === 'MAINTENANCE' ? '' : 'CAMERA'),
+				captureSource: formData.get('captureSource') ?? (requiresExplicitCamera ? '' : 'CAMERA'),
 				takenAtDevice: formData.get('takenAtDevice'),
 				uploadedAtDevice: (formData.get('uploadedAtDevice') as string) || null,
 				gpsAvailable: rawGps === 'true' || rawGps === '1',
@@ -100,8 +101,14 @@ export const POST: RequestHandler = async (event) => {
 			);
 		}
 
-		if (body?.purpose === 'MAINTENANCE' && !body.captureSource)
-			throw new AppError('VALIDATION_ERROR', 'Nota harus diambil dari kamera aplikasi.');
+		if (
+			(body?.purpose === 'MAINTENANCE' || isStage2cEvidencePurpose(body?.purpose)) &&
+			!body.captureSource
+		)
+			throw new AppError(
+				'VALIDATION_ERROR',
+				'Foto bukti wajib menyertakan captureSource CAMERA dari kamera aplikasi (BR-04).'
+			);
 		const meta = uploadEvidenceMetaSchema.parse(body);
 		if (!meta.imageBase64) {
 			throw new AppError(

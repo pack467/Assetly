@@ -773,7 +773,9 @@ export async function changeAssetSpecialStatus(
 				? ' Barang yang sedang dipinjam wajib diproses lewat alur pengembalian agar catatan peminjaman ditutup dengan benar.'
 				: existing.status === 'PENDING_APPROVAL'
 					? ' Barang yang menunggu persetujuan wajib disetujui atau ditolak melalui menu Peminjaman.'
-					: '';
+					: existing.status === 'ASSIGNED'
+						? ' Barang dalam alokasi tetap karyawan (ASSIGNED) wajib diproses melalui menu Custody / BAST.'
+						: '';
 		throw new AppError(
 			'INVALID_STATUS_TRANSITION',
 			`Perubahan status khusus dari ${existing.status} ke ${input.status} tidak diizinkan.${guidance}`,
@@ -798,6 +800,19 @@ export async function changeAssetSpecialStatus(
 				for (const activeLoanId of distinctLoanIds) {
 					await lockLoan(tx, activeLoanId);
 				}
+			}
+
+			// 2C-1 §4.2: Tolak bypass perubahan status khusus melalui endpoint lama bila barang memiliki AssetAssignment terbuka (termasuk saat IN_SERVICE)
+			const openCustodyCount = await tx.assetAssignment.count({
+				where: { assetId: id, endedAt: null }
+			});
+			if (openCustodyCount > 0) {
+				throw new AppError(
+					'INVALID_STATUS_TRANSITION',
+					'Barang memiliki alokasi tetap karyawan (custody) aktif dan tidak dapat diubah lewat endpoint status khusus. Gunakan alur Custody / BAST atau penyelesaian tiket servis.',
+					{ assetId: id, status: existing.status },
+					409
+				);
 			}
 
 			// Klaim atomik status + version untuk mencegah balapan transisi status khusus (L5)

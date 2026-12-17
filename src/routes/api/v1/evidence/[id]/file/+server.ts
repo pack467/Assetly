@@ -1,4 +1,5 @@
 import { assertCan } from '$lib/server/policy';
+import { isStage2cEvidencePurpose } from '$lib/server/services/evidenceService';
 import type { RequestHandler } from './$types';
 import { prisma } from '$lib/server/db';
 import { readPrivateEvidenceFile, verifyEvidenceSignedUrl } from '$lib/server/storage';
@@ -10,9 +11,11 @@ export const GET: RequestHandler = async (event) => {
 			where: { id: event.params.id },
 			select: {
 				id: true,
+				userId: true,
 				receiptTicket: { select: { id: true } },
 				purpose: true,
 				imageKey: true,
+				purgePendingAt: true,
 				purgedAt: true
 			}
 		});
@@ -22,8 +25,15 @@ export const GET: RequestHandler = async (event) => {
 		}
 
 		const privateReceipt = !!evidence.receiptTicket || evidence.purpose === 'MAINTENANCE';
+		const is2cEvidence = isStage2cEvidencePurpose(evidence.purpose);
 		if (privateReceipt) assertCan(event.locals.user, 'maintenance:manage');
-		if (evidence.purgedAt) {
+		if (is2cEvidence) {
+			assertCan(event.locals.user, 'evidence2c:read', {
+				purpose: evidence.purpose,
+				uploaderId: evidence.userId
+			});
+		}
+		if (evidence.purgedAt || evidence.purgePendingAt) {
 			throw new AppError(
 				'NOT_FOUND',
 				'Berkas fisik foto bukti telah dihapus sesuai kebijakan masa retensi (BR-18); metadata riwayat tetap tersimpan.'
@@ -53,7 +63,8 @@ export const GET: RequestHandler = async (event) => {
 			status: 200,
 			headers: {
 				'content-type': 'image/jpeg',
-				'cache-control': privateReceipt ? 'private, no-store' : 'private, max-age=300',
+				'cache-control':
+					privateReceipt || is2cEvidence ? 'private, no-store' : 'private, max-age=300',
 				'x-content-type-options': 'nosniff'
 			}
 		});

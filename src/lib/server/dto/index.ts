@@ -634,10 +634,13 @@ export function mapMaintenanceTicketListResponseDto<
 }
 
 export function mapMaintenanceTicketSingleResponseDto<
-	T extends { ticket: Record<string, unknown> }
+	T extends { ticket: Record<string, unknown>; idempotentReplay?: boolean }
 >(actor: PolicyUser | null | undefined, payload: T): T {
 	return {
-		ticket: mapMaintenanceTicketRecordDto(actor, payload.ticket)
+		ticket: mapMaintenanceTicketRecordDto(actor, payload.ticket),
+		...(typeof payload.idempotentReplay === 'boolean'
+			? { idempotentReplay: payload.idempotentReplay }
+			: {})
 	} as T;
 }
 

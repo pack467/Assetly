@@ -404,7 +404,7 @@ export async function runEvidenceRetentionJob(
 		const expiredEvidences = await prisma.evidence.findMany({
 			where: {
 				purgedAt: null,
-				receivedAtServer: { lt: cutoff }
+				OR: [{ receivedAtServer: { lt: cutoff } }, { purgePendingAt: { not: null } }]
 			},
 			orderBy: { id: 'asc' },
 			take: 200,
@@ -418,21 +418,63 @@ export async function runEvidenceRetentionJob(
 		summary.evaluatedCount = expiredEvidences.length;
 
 		for (const ev of expiredEvidences) {
-			await deletePrivateEvidenceFile(ev.imageKey);
+			// Fase 1 (§4.4): Klaim terlebih dahulu di bawah L1 -> L4 dengan mengisi purgePendingAt agar segera memblokir pemakaian dan unduhan baru
+			const pendingClaim = await prisma.$transaction(async (tx) => {
+				await lockGlobalGuard(tx, 'job_runner_guard');
+				await lockEvidences(tx, [ev.id]);
 
-			const claimed = await prisma.$transaction(async (tx) => {
-				// Urutan lock L1 (job_runner_guard) -> L4 (evidence)
+				const fresh = await tx.evidence.findUnique({
+					where: { id: ev.id },
+					select: {
+						id: true,
+						imageKey: true,
+						receivedAtServer: true,
+						purgedAt: true,
+						purgePendingAt: true
+					}
+				});
+				if (!fresh || fresh.purgedAt !== null) {
+					return null;
+				}
+				if (fresh.purgePendingAt === null && fresh.receivedAtServer >= cutoff) {
+					return null;
+				}
+				if (fresh.purgePendingAt === null) {
+					await tx.evidence.updateMany({
+						where: { id: ev.id, purgedAt: null, purgePendingAt: null },
+						data: { purgePendingAt: now }
+					});
+				}
+				return fresh;
+			}, DEFAULT_TX_OPTIONS);
+
+			if (!pendingClaim) {
+				continue;
+			}
+
+			// Hapus berkas fisik di luar transaksi DB (idempoten terhadap retry pasca-crash)
+			await deletePrivateEvidenceFile(pendingClaim.imageKey);
+
+			// Fase 2 (§4.4): Finalisasi purgedAt, bersihkan lokasi presisi sesuai retensi BR-18, dan tulis AuditLog di bawah L1 -> L4
+			const finalized = await prisma.$transaction(async (tx) => {
 				await lockGlobalGuard(tx, 'job_runner_guard');
 				await lockEvidences(tx, [ev.id]);
 
 				const res = await tx.evidence.updateMany({
 					where: {
 						id: ev.id,
-						purgedAt: null
+						purgedAt: null,
+						purgePendingAt: { not: null }
 					},
 					data: {
 						purgedAt: now,
-						purgeReason: 'RETENTION_EXPIRED'
+						purgePendingAt: null,
+						purgeReason: 'RETENTION_EXPIRED',
+						latitude: null,
+						longitude: null,
+						accuracyM: null,
+						distanceToLocationM: null,
+						locationNote: null
 					}
 				});
 
@@ -444,8 +486,8 @@ export async function runEvidenceRetentionJob(
 						entityId: ev.id,
 						before: { purgedAt: null },
 						after: {
-							imageKey: ev.imageKey,
-							receivedAtServer: ev.receivedAtServer.toISOString(),
+							imageKey: pendingClaim.imageKey,
+							receivedAtServer: pendingClaim.receivedAtServer.toISOString(),
 							purgedAt: now.toISOString(),
 							purgeReason: 'RETENTION_EXPIRED',
 							retentionDays
@@ -455,7 +497,7 @@ export async function runEvidenceRetentionJob(
 				return res.count;
 			}, DEFAULT_TX_OPTIONS);
 
-			if (claimed > 0) {
+			if (finalized > 0) {
 				summary.purgedCount += 1;
 			}
 		}

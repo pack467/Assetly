@@ -256,6 +256,11 @@ export async function createLoan(
 								}
 							}
 						}
+					},
+					custodyAssignments: {
+						where: { endedAt: null },
+						take: 1,
+						select: { id: true }
 					}
 				}
 			});
@@ -266,11 +271,14 @@ export async function createLoan(
 
 			const assetMap = new Map(assets.map((a) => [a.id, a]));
 
-			// BR-01: Barang hanya bisa dipinjam bila status = AVAILABLE
+			// BR-01 & 2C K1: Barang hanya bisa dipinjam bila status = AVAILABLE dan tidak memiliki AssetAssignment custody terbuka
 			for (const item of normalizedItems) {
 				const asset = assetMap.get(item.assetId)!;
-				if (asset.status !== 'AVAILABLE') {
-					const holder = asset.loanItems[0]?.loan.borrower.name ?? null;
+				if (asset.status !== 'AVAILABLE' || asset.custodyAssignments.length > 0) {
+					const holder =
+						asset.custodyAssignments.length > 0
+							? null
+							: (asset.loanItems[0]?.loan.borrower.name ?? null);
 					throw new AppError(
 						'ASSET_NOT_AVAILABLE',
 						`Barang ${asset.code} (${asset.name}) sedang tidak tersedia (status: ${asset.status}).`,
@@ -833,6 +841,19 @@ export async function approveLoan(
 			);
 		}
 
+		const approveAssetIds = existing.items.map((i) => i.assetId);
+		const conflictingCustodyCount = await tx.assetAssignment.count({
+			where: { assetId: { in: approveAssetIds }, endedAt: null }
+		});
+		if (conflictingCustodyCount > 0) {
+			throw new AppError(
+				'ASSET_NOT_AVAILABLE',
+				'Salah satu barang dalam peminjaman ini telah dialokasikan tetap (custody) dan tidak dapat dipinjam.',
+				{ loanId },
+				409
+			);
+		}
+
 		// Klaim atomik status Loan PENDING_APPROVAL -> ACTIVE (#8)
 		const claimedLoan = await tx.loan.updateMany({
 			where: {
@@ -1384,6 +1405,7 @@ export async function getDashboardSummary(actor: PolicyUser | null | undefined) 
 		AVAILABLE: 0,
 		PENDING_APPROVAL: 0,
 		BORROWED: 0,
+		ASSIGNED: 0,
 		DAMAGED: 0,
 		IN_MAINTENANCE: 0,
 		LOST: 0,

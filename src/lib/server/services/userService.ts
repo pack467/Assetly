@@ -240,26 +240,37 @@ export async function updateUser(
 		const effectiveRole = input.role ?? freshTarget.role;
 		const effectiveIsActive = input.isActive ?? freshTarget.isActive;
 
-		// BR-16: Periksa barang aktif di dalam transaksi setelah lockUsers agar bebas TOCTOU dengan createLoan / handover (#13)
+		// BR-16 & 2C-1 §4.2: Periksa barang aktif (LoanItem sementara maupun AssetAssignment custody termasuk IN_SERVICE / READY_FOR_HANDOFF) di dalam transaksi setelah lockUsers
 		if (effectiveIsActive === false && freshTarget.isActive === true) {
-			const activeLoanItemsCount = await tx.loanItem.count({
-				where: {
-					returnedAt: null,
-					asset: {
-						status: { notIn: ['LOST', 'RETIRED'] }
-					},
-					loan: {
-						borrowerId: userId,
-						status: { in: ['ACTIVE', 'PENDING_APPROVAL'] }
+			const [activeLoanItemsCount, activeCustodyCount] = await Promise.all([
+				tx.loanItem.count({
+					where: {
+						returnedAt: null,
+						asset: {
+							status: { notIn: ['LOST', 'RETIRED'] }
+						},
+						loan: {
+							borrowerId: userId,
+							status: { in: ['ACTIVE', 'PENDING_APPROVAL'] }
+						}
 					}
-				}
-			});
+				}),
+				tx.assetAssignment.count({
+					where: {
+						employeeId: userId,
+						endedAt: null
+					}
+				})
+			]);
 
-			if (activeLoanItemsCount > 0) {
+			if (activeLoanItemsCount > 0 || activeCustodyCount > 0) {
 				throw new AppError(
 					'USER_HOLDS_ASSETS',
-					'Pengguna tidak boleh dinonaktifkan selama masih memegang barang aktif.',
-					{ activeLoanItemsCount }
+					'Pengguna tidak boleh dinonaktifkan selama masih memegang barang pinjaman aktif atau alokasi tetap (custody).',
+					{
+						activeLoanItemsCount,
+						activeCustodyCount
+					}
 				);
 			}
 		}
