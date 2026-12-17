@@ -498,7 +498,11 @@
 		<div class="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<div class="flex items-center gap-1.5">
-					<span class="font-mono text-xs font-extrabold text-slate-900">{ticket.code}</span>
+					<span class="font-mono text-xs font-extrabold text-slate-900">{ticket.code}</span
+					>{#if isStaff}<a
+							class="inline-flex rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-800"
+							href={'/m/consumables?supportTicketId=' + ticket.id}>Keluarkan stok</a
+						>{/if}
 					{#if ticket.priority === 1}
 						<span class="rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
 							URGENT

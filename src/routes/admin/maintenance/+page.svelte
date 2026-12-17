@@ -613,6 +613,11 @@
 						{/if}
 					</div>
 
+					<a
+						class="inline-flex rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-800"
+						href={'/admin/consumables?maintenanceTicketId=' + t.id + '&assetId=' + t.assetId}
+						>Jurnal sparepart</a
+					>
 					{#if t.vendorId}<RmaPanel
 							id={t.id}
 							asset={t.asset}

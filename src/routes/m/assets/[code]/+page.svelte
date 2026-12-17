@@ -899,6 +899,14 @@
 			{#if activeMode === 'info'}
 				{#if staff && online && !isFromOfflineCache}
 					{@const assetId = scanData.asset.id}
+					<a
+						class="inline-flex rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-800"
+						href={'/m/consumables?assetId=' + assetId}>Keluarkan sparepart</a
+					>
+					<a
+						class="inline-flex rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-800"
+						href={'/m/ipam?assetId=' + assetId}>Lihat IP aset</a
+					>
 					<section class="rounded-xl border border-slate-200 bg-white p-4 text-sm">
 						<button
 							class="font-semibold text-blue-800"

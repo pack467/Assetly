@@ -45,7 +45,25 @@
 	onMount(() => {
 		void loadWarranties();
 	});
+	let stockNotice = $state(''),
+		sending = $state(false);
+	async function sendStock() {
+		sending = true;
+		try {
+			const { results } = await adminRequest('admin/jobs', 'POST', { jobName: 'LOW_STOCK' });
+			const { summary: r, ok } = results.LOW_STOCK;
+			stockNotice = ok
+				? 'Terkirim ' + r.sent + ', gagal ' + r.failed + ', dilewati ' + r.skipped + '.'
+				: 'Pengiriman gagal.';
+			await loadSummary();
+		} catch {
+			stockNotice = 'Gagal memproses peringatan.';
+		} finally {
+			sending = false;
+		}
+	}
 	interface DashboardSummary {
+		lowStockCount: number;
 		totalAssets: number;
 		assetsByStatus: Record<string, number>;
 		loans: {
@@ -153,6 +171,22 @@
 	{#if loading || !summary}
 		<p class="text-sm text-slate-500">Memuat ringkasan dashboard...</p>
 	{:else}
+		<section
+			class="space-y-2 rounded-xl border border-teal-200 bg-teal-50 p-4 text-sm text-teal-950"
+		>
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<a class="font-bold underline" href="/admin/consumables?lowStock=true"
+					>Stok menipis · {summary.lowStockCount} SKU</a
+				>
+				<button
+					type="button"
+					class="rounded-lg border border-teal-300 bg-white px-3 py-2 font-semibold"
+					disabled={sending}
+					onclick={sendStock}>Proses antrean stok</button
+				>
+			</div>
+			<p role="status">{stockNotice}</p>
+		</section>
 		<!-- KARTU RINGKASAN PEMINJAMAN & RISIKO -->
 		<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
 			<a

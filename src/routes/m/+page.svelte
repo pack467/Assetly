@@ -30,6 +30,15 @@
 		items: ActiveLoanItem[];
 	}
 
+	let staff = $state(false);
+	async function checkStaff() {
+		try {
+			const r = await mobileApi.get('/api/v1/auth/me');
+			staff = r.ok && ['ADMIN', 'OFFICER'].includes((await r.json()).user?.role);
+		} catch {
+			staff = false;
+		}
+	}
 	let activeLoans = $state<LoanEntry[]>([]);
 	let loading = $state(true);
 	let queueSummary = $state<OfflineQueueSummary>({
@@ -65,6 +74,7 @@
 	}
 
 	onMount(() => {
+		void checkStaff();
 		cartCount = getCartItems().length;
 		unsubscribeCart = subscribeCart(() => {
 			cartCount = getCartItems().length;
@@ -89,6 +99,15 @@
 </script>
 
 <div class="space-y-5">
+	{#if staff}<nav class="grid grid-cols-2 gap-3">
+			<a
+				class="inline-flex rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-800"
+				href="/m/consumables">Stok IT</a
+			><a
+				class="inline-flex rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-800"
+				href="/m/ipam">IPAM</a
+			>
+		</nav>{/if}
 	<!-- TOMBOL SCAN UTAMA EKSTRA BESAR (Bagian 8.1) -->
 	<div class="rounded-2xl bg-slate-900 p-5 text-white shadow-sm">
 		<div class="text-xs font-semibold uppercase tracking-wider text-slate-300">

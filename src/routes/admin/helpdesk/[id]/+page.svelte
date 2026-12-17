@@ -402,7 +402,10 @@
 			<div class="flex flex-wrap items-start justify-between gap-4">
 				<div>
 					<div class="flex flex-wrap items-center gap-2">
-						<span class="font-mono text-sm font-extrabold text-slate-900">{ticket.code}</span>
+						<span class="font-mono text-sm font-extrabold text-slate-900">{ticket.code}</span><a
+							class="inline-flex rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-800"
+							href={'/admin/consumables?supportTicketId=' + ticket.id}>Jurnal sparepart</a
+						>
 						<span class="rounded-full bg-slate-900 px-2.5 py-0.5 text-xs font-bold text-white">
 							{SupportTicketStatusLabels[ticket.status]}
 						</span>

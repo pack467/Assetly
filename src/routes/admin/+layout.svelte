@@ -110,6 +110,8 @@
 		{ href: '/admin/outages', label: 'Gangguan' },
 		{ href: '/admin/loans', label: 'Peminjaman' },
 		{ href: '/admin/maintenance', label: 'Perbaikan' },
+		{ href: '/admin/consumables', label: 'Stok IT' },
+		{ href: '/admin/ipam', label: 'IPAM' },
 		{ href: '/admin/shifts', label: 'Laporan Shift' },
 		{ href: '/admin/risk', label: 'Tinjau Risiko' },
 		{ href: '/admin/reports', label: 'Laporan & Job' },
