@@ -35,6 +35,16 @@ export default ts.config(
 		}
 	},
 	{
-		ignores: ['build/', 'build-mobile/', '.svelte-kit/', 'dist/', 'node_modules/', '.pgdata/']
+		ignores: [
+			'build/',
+			'build-mobile/',
+			'.svelte-kit/',
+			'dist/',
+			'node_modules/',
+			'.pgdata/',
+			'.pgdata-*/',
+			'.backups/',
+			'backups/'
+		]
 	}
 );
