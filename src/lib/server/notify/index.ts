@@ -38,6 +38,7 @@ export interface DispatchNotificationOptions {
 	fetchFn?: typeof fetch;
 	config?: Partial<NotificationRuntimeConfig>;
 	retrySkipped?: boolean;
+	claim?: { id: string; now: Date; maxAttempts: number };
 }
 
 export function resolveNotificationConfig(
@@ -148,18 +149,42 @@ export async function dispatchNotification(
 		}
 	}
 
-	const now = new Date();
+	const now = options.claim?.now ?? new Date();
+	const finish = async (data: Prisma.NotificationDeliveryUpdateInput) => {
+		const claim = options.claim;
+		if (!claim) return prisma.notificationDelivery.update({ where: { id: record.id }, data });
+		// Percobaan sudah dihitung saat klaim. Pemilik lease lama tidak boleh menimpa hasil baru.
+		return prisma.$transaction(async (tx) => {
+			const delivery = await tx.notificationDelivery.update({
+				where: { id: record.id, claimId: claim.id },
+				data: {
+					...data,
+					attempts: undefined,
+					claimedUntil: null,
+					claimId: null,
+					nextAttemptAt:
+						data.status === 'FAILED' && record.attempts < claim.maxAttempts
+							? new Date(now.getTime() + record.attempts * 15 * 60000)
+							: null
+				}
+			});
+			await writeAuditLog(tx, {
+				action: 'WARRANTY_DELIVERY_' + delivery.status,
+				entityType: 'NotificationDelivery',
+				entityId: delivery.id,
+				after: { channel: delivery.channel, attempts: delivery.attempts }
+			});
+			return delivery;
+		});
+	};
 
 	// 1. Kanal IN_APP: langsung tersimpan di database untuk ditampilkan pada panel pengguna/IT
 	if (input.channel === 'IN_APP') {
-		const updated = await prisma.notificationDelivery.update({
-			where: { id: record.id },
-			data: {
-				status: 'SENT',
-				attempts: { increment: 1 },
-				sentAt: now,
-				errorMessage: null
-			}
+		const updated = await finish({
+			status: 'SENT',
+			attempts: { increment: 1 },
+			sentAt: now,
+			errorMessage: null
 		});
 		return { delivery: updated, deduplicated: false };
 	}
@@ -167,12 +192,9 @@ export async function dispatchNotification(
 	// 2. Kanal TELEGRAM Bot API langsung
 	if (input.channel === 'TELEGRAM') {
 		if (!cfg.telegramBotToken || !resolvedDestination) {
-			const skipped = await prisma.notificationDelivery.update({
-				where: { id: record.id },
-				data: {
-					status: 'SKIPPED',
-					errorMessage: 'TELEGRAM_BOT_TOKEN atau ID chat tujuan belum dikonfigurasi.'
-				}
+			const skipped = await finish({
+				status: 'SKIPPED',
+				errorMessage: 'TELEGRAM_BOT_TOKEN atau ID chat tujuan belum dikonfigurasi.'
 			});
 			return { delivery: skipped, deduplicated: false };
 		}
@@ -186,6 +208,7 @@ export async function dispatchNotification(
 				`https://api.telegram.org/bot${cfg.telegramBotToken}/sendMessage`,
 				{
 					method: 'POST',
+					signal: AbortSignal.timeout(15000),
 					headers: { 'content-type': 'application/json' },
 					body: JSON.stringify({
 						chat_id: resolvedDestination,
@@ -197,26 +220,20 @@ export async function dispatchNotification(
 			if (!res.ok) {
 				const errBody = await res.text().catch(() => '');
 				const safeErr = sanitizeNotificationError(`Telegram HTTP ${res.status}: ${errBody}`, cfg);
-				const failed = await prisma.notificationDelivery.update({
-					where: { id: record.id },
-					data: {
-						status: 'FAILED',
-						attempts: { increment: 1 },
-						errorMessage: safeErr
-					}
+				const failed = await finish({
+					status: 'FAILED',
+					attempts: { increment: 1 },
+					errorMessage: safeErr
 				});
 				return { delivery: failed, deduplicated: false };
 			}
 
-			const sent = await prisma.notificationDelivery.update({
-				where: { id: record.id },
-				data: {
-					status: 'SENT',
-					destination: resolvedDestination,
-					attempts: { increment: 1 },
-					sentAt: now,
-					errorMessage: null
-				}
+			const sent = await finish({
+				status: 'SENT',
+				destination: resolvedDestination,
+				attempts: { increment: 1 },
+				sentAt: now,
+				errorMessage: null
 			});
 			return { delivery: sent, deduplicated: false };
 		} catch (err) {
@@ -226,13 +243,10 @@ export async function dispatchNotification(
 				{ eventType: input.eventType, channel: 'TELEGRAM', err: safeErr },
 				'Telegram delivery failed'
 			);
-			const failed = await prisma.notificationDelivery.update({
-				where: { id: record.id },
-				data: {
-					status: 'FAILED',
-					attempts: { increment: 1 },
-					errorMessage: safeErr
-				}
+			const failed = await finish({
+				status: 'FAILED',
+				attempts: { increment: 1 },
+				errorMessage: safeErr
 			});
 			return { delivery: failed, deduplicated: false };
 		}
@@ -240,12 +254,9 @@ export async function dispatchNotification(
 
 	// 3. Kanal WHATSAPP HTTP Webhook JSON generik (+ HMAC-SHA256 signature opsional)
 	if (!cfg.whatsappWebhookUrl || !resolvedDestination) {
-		const skipped = await prisma.notificationDelivery.update({
-			where: { id: record.id },
-			data: {
-				status: 'SKIPPED',
-				errorMessage: 'WHATSAPP_WEBHOOK_URL atau nomor tujuan belum dikonfigurasi.'
-			}
+		const skipped = await finish({
+			status: 'SKIPPED',
+			errorMessage: 'WHATSAPP_WEBHOOK_URL atau nomor tujuan belum dikonfigurasi.'
 		});
 		return { delivery: skipped, deduplicated: false };
 	}
@@ -271,6 +282,7 @@ export async function dispatchNotification(
 	try {
 		const res = await fetchImpl(cfg.whatsappWebhookUrl, {
 			method: 'POST',
+			signal: AbortSignal.timeout(15000),
 			headers,
 			body: payloadString
 		});
@@ -281,26 +293,20 @@ export async function dispatchNotification(
 				`WhatsApp Webhook HTTP ${res.status}: ${errBody}`,
 				cfg
 			);
-			const failed = await prisma.notificationDelivery.update({
-				where: { id: record.id },
-				data: {
-					status: 'FAILED',
-					attempts: { increment: 1 },
-					errorMessage: safeErr
-				}
+			const failed = await finish({
+				status: 'FAILED',
+				attempts: { increment: 1 },
+				errorMessage: safeErr
 			});
 			return { delivery: failed, deduplicated: false };
 		}
 
-		const sent = await prisma.notificationDelivery.update({
-			where: { id: record.id },
-			data: {
-				status: 'SENT',
-				destination: resolvedDestination,
-				attempts: { increment: 1 },
-				sentAt: now,
-				errorMessage: null
-			}
+		const sent = await finish({
+			status: 'SENT',
+			destination: resolvedDestination,
+			attempts: { increment: 1 },
+			sentAt: now,
+			errorMessage: null
 		});
 		return { delivery: sent, deduplicated: false };
 	} catch (err) {
@@ -310,13 +316,10 @@ export async function dispatchNotification(
 			{ eventType: input.eventType, channel: 'WHATSAPP', err: safeErr },
 			'WhatsApp delivery failed'
 		);
-		const failed = await prisma.notificationDelivery.update({
-			where: { id: record.id },
-			data: {
-				status: 'FAILED',
-				attempts: { increment: 1 },
-				errorMessage: safeErr
-			}
+		const failed = await finish({
+			status: 'FAILED',
+			attempts: { increment: 1 },
+			errorMessage: safeErr
 		});
 		return { delivery: failed, deduplicated: false };
 	}

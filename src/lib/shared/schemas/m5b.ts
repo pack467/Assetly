@@ -28,6 +28,7 @@ export const scheduledJobNameSchema = z.enum([
 	'PERIODIC_MAINTENANCE',
 	'EVIDENCE_RETENTION',
 	'TICKET_SLA_CHECK',
+	'WARRANTY_EXPIRY',
 	'ALL_M5'
 ]);
 

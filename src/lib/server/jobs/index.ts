@@ -13,6 +13,8 @@ import type {
 	triggerScheduledJobSchema
 } from '$lib/shared/schemas/m5b';
 
+import { runWarrantyExpiryJob, deliverWarrantyQueue } from '$lib/server/services/warrantyService';
+export { runWarrantyExpiryJob };
 const HOUR_MS = 3600_000;
 const DAY_MS = 24 * HOUR_MS;
 
@@ -705,6 +707,8 @@ export function ensureBackgroundSchedulerStarted(): void {
 		return;
 	}
 	schedulerStarted = true;
+	const warranty = () => runWarrantyExpiryJob().catch(() => logger.error('WARRANTY_EXPIRY gagal'));
+	void warranty();
 
 	const hourlyTimer = setInterval(() => {
 		runOverdueEscalationJob().catch((err) => {
@@ -713,6 +717,7 @@ export function ensureBackgroundSchedulerStarted(): void {
 	}, HOUR_MS);
 
 	const dailyTimer = setInterval(() => {
+		void warranty();
 		runPeriodicMaintenanceJob().catch((err) => {
 			logger.error({ err }, 'Daily PERIODIC_MAINTENANCE timer error');
 		});
@@ -722,6 +727,7 @@ export function ensureBackgroundSchedulerStarted(): void {
 	}, DAY_MS);
 
 	const slaQuarterHourTimer = setInterval(() => {
+		void deliverWarrantyQueue().catch(() => logger.error('Antrean garansi gagal'));
 		runTicketSlaAndAutoCloseJob().catch((err) => {
 			logger.error({ err }, '15-min TICKET_SLA_CHECK timer error');
 		});
@@ -778,6 +784,8 @@ export async function triggerScheduledJobByAdmin(
 
 	const results: Record<string, unknown> = {};
 
+	if (input.jobName === 'WARRANTY_EXPIRY')
+		results.WARRANTY_EXPIRY = await runWarrantyExpiryJob({ actorId: actor.id });
 	if (input.jobName === 'OVERDUE_ESCALATION' || input.jobName === 'ALL_M5') {
 		results.OVERDUE_ESCALATION = await runOverdueEscalationJob();
 	}
