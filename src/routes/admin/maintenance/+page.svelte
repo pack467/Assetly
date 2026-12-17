@@ -1,4 +1,6 @@
 <script lang="ts">
+	import RmaPanel from './RmaPanel.svelte';
+	import { adminRequest, masterOptions, wibDate, type Option } from '$lib/client/cmdb';
 	import { onMount } from 'svelte';
 	import {
 		AssetStatusLabels,
@@ -24,6 +26,7 @@
 		kind: keyof typeof MaintenanceKindLabels;
 		status: keyof typeof MaintenanceStatusLabels;
 		handler: keyof typeof MaintenanceHandlerLabels | null;
+		vendorId: string | null;
 		vendorName: string | null;
 		sentToVendorAt: string | null;
 		problem: string;
@@ -75,7 +78,12 @@
 	// Panel aksi Mulai Pengerjaan
 	let activeStartId = $state<string | null>(null);
 	let startHandler = $state<'INTERNAL' | 'VENDOR'>('INTERNAL');
-	let startVendorName = $state('');
+	let vendorId = $state(''),
+		claimType = $state(''),
+		rmaNumber = $state(''),
+		warranty = $state('');
+	let vendors = $state<Option[]>([]);
+	const field = 'mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm';
 	let startSentAt = $state('');
 	let startExpectedDone = $state('');
 	let starting = $state(false);
@@ -83,7 +91,7 @@
 	// Panel aksi Selesaikan Perbaikan
 	let activeCompleteId = $state<string | null>(null);
 	let completeOutcome = $state<'REPAIRED' | 'RETIRED'>('REPAIRED');
-	let completeCost = $state('');
+	let completeCost = $state<number>();
 	let completeResult = $state('');
 	let completing = $state(false);
 
@@ -157,7 +165,32 @@
 		activeCompleteId = null;
 		activeStartId = ticket.id;
 		startHandler = 'INTERNAL';
-		startVendorName = '';
+		vendorId = '';
+		claimType = '';
+		rmaNumber = '';
+		vendors = [];
+		warranty = 'Memuat garansi…';
+		Promise.all([
+			masterOptions('vendors'),
+			adminRequest('assets/' + ticket.assetId + '/profile?view=technical')
+		])
+			.then(([options, { profile }]) => {
+				if (activeStartId !== ticket.id) return;
+				vendors = options;
+				const today = wibDate(new Date().toISOString());
+				const end = profile.warrantyExpiresAt && wibDate(profile.warrantyExpiresAt);
+				warranty = !end
+					? 'Garansi belum tercatat'
+					: end < today
+						? 'Garansi berakhir ' + end
+						: profile.warrantyStartsAt && wibDate(profile.warrantyStartsAt) > today
+							? 'Garansi belum dimulai'
+							: 'Garansi aktif hingga ' + end;
+			})
+			.catch(() => {
+				if (activeStartId === ticket.id)
+					warranty = 'Gagal memuat vendor dan garansi. Buka ulang panel.';
+			});
 		startSentAt = '';
 		startExpectedDone = ticket.expectedDoneAt
 			? new Date(ticket.expectedDoneAt).toISOString().slice(0, 16)
@@ -175,7 +208,9 @@
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
 					handler: startHandler,
-					vendorName: startHandler === 'VENDOR' ? startVendorName.trim() : null,
+					...(startHandler === 'VENDOR'
+						? { vendorId, claimType, rmaNumber: rmaNumber.trim() || null }
+						: {}),
 					sentToVendorAt:
 						startHandler === 'VENDOR' && startSentAt ? new Date(startSentAt).toISOString() : null,
 					expectedDoneAt: startExpectedDone ? new Date(startExpectedDone).toISOString() : null
@@ -198,7 +233,7 @@
 		activeStartId = null;
 		activeCompleteId = ticket.id;
 		completeOutcome = 'REPAIRED';
-		completeCost = '';
+		completeCost = ticket.cost ?? undefined;
 		completeResult = '';
 	}
 
@@ -213,7 +248,7 @@
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({
 					outcome: completeOutcome,
-					cost: completeCost.trim() !== '' ? Number(completeCost) : null,
+					cost: completeCost ?? null,
 					result: completeResult.trim()
 				})
 			});
@@ -578,6 +613,14 @@
 						{/if}
 					</div>
 
+					{#if t.vendorId}<RmaPanel
+							id={t.id}
+							asset={t.asset}
+							onchange={(cost) => {
+								t.cost = cost;
+								if (activeCompleteId === t.id) completeCost = cost ?? undefined;
+							}}
+						/>{/if}
 					{#if activeStartId === t.id}
 						<form
 							onsubmit={(ev) => handleStartSubmit(ev, t.id)}
@@ -610,20 +653,28 @@
 									</select>
 								</div>
 								{#if startHandler === 'VENDOR'}
-									<div>
-										<label for={`sv-${t.id}`} class="block text-xs font-semibold text-slate-700">
-											Nama Vendor (Wajib)
-										</label>
-										<input
-											id={`sv-${t.id}`}
-											type="text"
-											required
-											minlength="2"
-											bind:value={startVendorName}
-											placeholder="Mis. PT Servis Resmi"
-											class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-										/>
-									</div>
+									<label class="text-xs font-semibold"
+										>Vendor aktif<select required class={field} bind:value={vendorId}
+											><option value="">Pilih vendor</option>{#each vendors as v (v.id)}<option
+													value={v.id}>{v.name} · {v.code}</option
+												>{/each}</select
+										></label
+									>
+									<label class="text-xs font-semibold"
+										>Jenis klaim<select required class={field} bind:value={claimType}
+											><option value="">Pilih klaim</option><option value="WARRANTY">Garansi</option
+											><option value="PAID">Berbayar</option></select
+										><span class="mt-1 inline-block rounded bg-sky-100 px-2 py-1 text-sky-900"
+											>{warranty}</span
+										></label
+									>
+									<label class="text-xs font-semibold"
+										>Nomor RMA (boleh menyusul)<input
+											class={field}
+											maxlength="160"
+											bind:value={rmaNumber}
+										/></label
+									>
 									<div>
 										<label for={`ss-${t.id}`} class="block text-xs font-semibold text-slate-700">
 											Waktu Kirim ke Vendor
@@ -691,13 +742,14 @@
 								</div>
 								<div>
 									<label for={`cc-${t.id}`} class="block text-xs font-semibold text-slate-700">
-										Biaya Perbaikan (Rp, Opsional)
+										Biaya perbaikan (Rp, {t.vendorId ? 'wajib termasuk nol' : 'opsional'})
 									</label>
 									<input
 										id={`cc-${t.id}`}
 										type="number"
 										min="0"
-										step="1"
+										step="0.01"
+										required={!!t.vendorId}
 										bind:value={completeCost}
 										placeholder="Mis. 350000"
 										class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"

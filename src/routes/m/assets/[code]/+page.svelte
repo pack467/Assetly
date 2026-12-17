@@ -70,6 +70,7 @@
 			status: string;
 			handler: 'INTERNAL' | 'VENDOR' | null;
 			vendorName: string | null;
+			returnedFromVendorAt?: string | null;
 			sentToVendorAt: string | null;
 			expectedDoneAt: string | null;
 			problem: string;
@@ -988,11 +989,19 @@
 							{:else if scanData.asset.status === 'IN_MAINTENANCE'}
 								Barang ini <strong>sedang dalam perbaikan</strong> dan tidak dapat dipinjam saat ini
 								(Bagian 7.5 & BR-10).
-								{#if scanData.activeMaintenance}
+								{#if staff && scanData.activeMaintenance}
 									<div
 										class="mt-2 space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950"
 									>
 										<div>
+											<span
+												class="mb-2 block w-fit rounded-full bg-amber-200 px-2.5 py-1 font-semibold"
+												>{scanData.activeMaintenance.returnedFromVendorAt
+													? 'Sudah kembali dari vendor'
+													: scanData.activeMaintenance.status === 'IN_PROGRESS'
+														? 'Servis berlangsung'
+														: 'Menunggu servis'}</span
+											>
 											<strong>Keterangan:</strong>
 											{scanData.activeMaintenance.problem}
 										</div>

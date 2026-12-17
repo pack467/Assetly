@@ -1,4 +1,5 @@
 export type WatermarkActionLabel =
+	| 'NOTA SERVIS'
 	| 'PINJAM'
 	| 'KEMBALI'
 	| 'DETAIL KERUSAKAN'
