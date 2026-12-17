@@ -1,3 +1,4 @@
+import { warrantyWindow } from './cmdbService';
 import { ordinaryAssetSelect, mapAssetRecordDto } from '$lib/server/dto';
 import { randomBytes, randomUUID } from 'node:crypto';
 import QRCode from 'qrcode';
@@ -136,6 +137,7 @@ export async function listAssets(
 		page?: number;
 		pageSize?: number;
 		status?: AssetStatus;
+		warrantyDays?: number;
 		categoryId?: string;
 		homeLocationId?: string;
 		search?: string;
@@ -147,8 +149,15 @@ export async function listAssets(
 	const pageSize = Math.min(100, Math.max(1, params.pageSize ?? 20));
 	const skip = (page - 1) * pageSize;
 
+	if (params.warrantyDays !== undefined) assertCan(actor, 'cmdb:read');
 	const q = params.search?.trim();
 	const where: Prisma.AssetWhereInput = {
+		...(params.warrantyDays !== undefined
+			? {
+					warrantyExpiresAt: warrantyWindow(new Date(), params.warrantyDays),
+					AND: { status: { not: 'RETIRED' as const } }
+				}
+			: {}),
 		...(params.status ? { status: params.status } : {}),
 		...(params.categoryId ? { categoryId: params.categoryId } : {}),
 		...(params.homeLocationId ? { homeLocationId: params.homeLocationId } : {}),
@@ -576,7 +585,7 @@ export async function updateAsset(
 
 	const existing = await prisma.asset.findUnique({
 		where: { id },
-		include: { accessories: true }
+		select: { ...ordinaryAssetSelect, accessories: true }
 	});
 	if (!existing) {
 		throw new AppError('NOT_FOUND', 'Barang tidak ditemukan.');
@@ -707,6 +716,20 @@ export async function updateAsset(
 				ip: ip ?? null
 			});
 
+			if (existing.purchasedAt?.getTime() !== asset.purchasedAt?.getTime()) {
+				await writeAuditLog(tx, {
+					actorId: adminActor.id,
+					action: 'ASSET_PURCHASE_CHANGED',
+					entityType: 'Asset',
+					entityId: id,
+					before: {
+						version: existing.version,
+						purchasedAt: existing.purchasedAt?.toISOString() ?? null
+					},
+					after: { version: asset.version, purchasedAt: asset.purchasedAt?.toISOString() ?? null },
+					ip
+				});
+			}
 			return asset;
 		}, DEFAULT_TX_OPTIONS)
 		.catch((err) => {
@@ -795,7 +818,10 @@ export async function changeAssetSpecialStatus(
 				);
 			}
 
-			const asset = await tx.asset.findUniqueOrThrow({ where: { id } });
+			const asset = await tx.asset.findUniqueOrThrow({
+				where: { id },
+				select: ordinaryAssetSelect
+			});
 
 			let closedLoanItemId: string | null = null;
 			let completedLoanId: string | null = null;

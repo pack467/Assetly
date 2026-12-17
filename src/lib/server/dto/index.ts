@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { assertCan, can, type PolicyUser } from '$lib/server/policy';
 import { sha256Hex } from '$lib/shared/sha256';
 
@@ -125,9 +126,7 @@ function stripForbiddenKeysDeep<T>(actor: PolicyUser | null | undefined, value: 
 	if (value === null || typeof value !== 'object') {
 		return value;
 	}
-	if (value instanceof Date) {
-		return value;
-	}
+	if (value instanceof Date || Prisma.Decimal.isDecimal(value)) return value;
 	if (Array.isArray(value)) {
 		return value.map((item) => stripForbiddenKeysDeep(actor, item)) as unknown as T;
 	}
@@ -430,12 +429,44 @@ export function mapShiftStateResponseDto<T>(actor: PolicyUser | null | undefined
 	return stripForbiddenKeysDeep(actor, payload);
 }
 
+function syncEnvelope<T>(
+	actor: PolicyUser | null | undefined,
+	payload: T,
+	key: 'items' | 'results',
+	fields: string[]
+) {
+	const source = payload as Record<string, unknown>;
+	const rows = source[key];
+	const result = pickFields(source, [key === 'items' ? 'pagination' : 'summary']);
+	result[key] = Array.isArray(rows) ? rows.map((row) => pickFields(row, fields)) : [];
+	return stripForbiddenKeysDeep(actor, result) as T;
+}
 export function mapSyncListResponseDto<T>(actor: PolicyUser | null | undefined, payload: T): T {
-	return stripForbiddenKeysDeep(actor, payload);
+	return syncEnvelope(actor, payload, 'items', [
+		'id',
+		'clientOpId',
+		'userId',
+		'type',
+		'payload',
+		'status',
+		'conflictReason',
+		'clientCreatedAt',
+		'receivedAt'
+	]);
 }
 
 export function mapSyncBatchResponseDto<T>(actor: PolicyUser | null | undefined, payload: T): T {
-	return stripForbiddenKeysDeep(actor, payload);
+	return syncEnvelope(actor, payload, 'results', [
+		'clientOpId',
+		'type',
+		'status',
+		'idempotentReplay',
+		'syncOperationId',
+		'code',
+		'conflictReason',
+		'details',
+		'data'
+	]);
 }
 
 export function mapMaintenanceTicketRecordDto<T extends Record<string, unknown> | null | undefined>(

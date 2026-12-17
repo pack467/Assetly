@@ -1,3 +1,4 @@
+import { lockAdmin, requireActiveMasters } from './cmdbService';
 import { Prisma } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
@@ -52,6 +53,8 @@ export async function listUsers(
 				email: true,
 				role: true,
 				isActive: true,
+				departmentId: true,
+				department: { select: { id: true, name: true } },
 				mfaSecret: true,
 				createdAt: true,
 				updatedAt: true,
@@ -72,6 +75,8 @@ export async function listUsers(
 	return {
 		items: users.map((u) => ({
 			id: u.id,
+			departmentId: u.departmentId,
+			department: u.department,
 			name: u.name,
 			email: u.email,
 			role: u.role,
@@ -115,10 +120,13 @@ export async function createUser(
 	let created;
 	try {
 		created = await prisma.$transaction(async (tx) => {
+			await lockAdmin(tx, actor.id);
+			await requireActiveMasters(tx, input.departmentId);
 			const user = await tx.user.create({
 				data: {
 					name: input.name.trim(),
 					email: normalizedEmail,
+					departmentId: input.departmentId,
 					passwordHash,
 					role: input.role,
 					isActive: input.isActive ?? true,
@@ -137,6 +145,7 @@ export async function createUser(
 					email: user.email,
 					role: user.role,
 					isActive: user.isActive,
+					departmentId: user.departmentId,
 					hasTotp: Boolean(user.mfaSecret)
 				},
 				ip: ip ?? null
@@ -158,6 +167,7 @@ export async function createUser(
 			email: created.email,
 			role: created.role,
 			isActive: created.isActive,
+			departmentId: created.departmentId,
 			hasTotp: Boolean(created.mfaSecret),
 			createdAt: created.createdAt
 		},
@@ -225,6 +235,8 @@ export async function updateUser(
 			throw new AppError('FORBIDDEN', 'Akun Admin pelaku sudah tidak aktif atau tidak berwenang.');
 		}
 
+		if (input.departmentId !== freshTarget.departmentId)
+			await requireActiveMasters(tx, input.departmentId);
 		const effectiveRole = input.role ?? freshTarget.role;
 		const effectiveIsActive = input.isActive ?? freshTarget.isActive;
 
@@ -312,6 +324,7 @@ export async function updateUser(
 			user = await tx.user.update({
 				where: { id: userId },
 				data: {
+					departmentId: input.departmentId,
 					...(input.name !== undefined ? { name: input.name.trim() } : {}),
 					...(input.role !== undefined ? { role: input.role } : {}),
 					...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
@@ -351,12 +364,14 @@ export async function updateUser(
 				name: freshTarget.name,
 				role: freshTarget.role,
 				isActive: freshTarget.isActive,
+				departmentId: freshTarget.departmentId,
 				hasTotp: Boolean(freshTarget.mfaSecret)
 			},
 			after: {
 				name: user.name,
 				role: user.role,
 				isActive: user.isActive,
+				departmentId: user.departmentId,
 				hasTotp: Boolean(user.mfaSecret),
 				passwordChanged: Boolean(passwordHash),
 				totpRegenerated: Boolean(effectiveTotpSetup),
@@ -382,6 +397,7 @@ export async function updateUser(
 			email: updated.email,
 			role: updated.role,
 			isActive: updated.isActive,
+			departmentId: updated.departmentId,
 			hasTotp: Boolean(updated.mfaSecret),
 			updatedAt: updated.updatedAt
 		},

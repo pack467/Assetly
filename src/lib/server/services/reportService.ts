@@ -623,10 +623,7 @@ export async function buildReportDataset(
 			orderBy: { code: 'asc' },
 			skip,
 			take,
-			include: {
-				category: true,
-				homeLocation: true
-			}
+			select: { ...ordinaryAssetSelect, category: true, homeLocation: true }
 		});
 
 		const columns = [

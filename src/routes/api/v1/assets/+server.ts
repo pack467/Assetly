@@ -12,6 +12,7 @@ export const GET: RequestHandler = async (event) => {
 		const parsed = listAssetsQuerySchema.parse({
 			page: url.searchParams.get('page') ?? undefined,
 			pageSize: url.searchParams.get('pageSize') ?? undefined,
+			warrantyDays: url.searchParams.get('warrantyDays') ?? undefined,
 			status: url.searchParams.get('status') || undefined,
 			categoryId: url.searchParams.get('categoryId') || undefined,
 			homeLocationId: url.searchParams.get('homeLocationId') || undefined,

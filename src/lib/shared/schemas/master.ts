@@ -8,6 +8,7 @@ export const paginationQuerySchema = z.object({
 export const roleEnumSchema = z.enum(['ADMIN', 'OFFICER', 'BORROWER']);
 
 export const createUserSchema = z.object({
+	departmentId: z.string().uuid().nullish(),
 	name: z.string().trim().min(2, 'Nama minimal 2 karakter.').max(120),
 	email: z.string().trim().toLowerCase().email('Format email tidak valid.'),
 	password: z.string().min(8, 'Password minimal 8 karakter.').max(128),
@@ -16,6 +17,7 @@ export const createUserSchema = z.object({
 });
 
 export const updateUserSchema = z.object({
+	departmentId: z.string().uuid().nullish(),
 	name: z.string().trim().min(2, 'Nama minimal 2 karakter.').max(120).optional(),
 	role: roleEnumSchema.optional(),
 	password: z.string().min(8, 'Password minimal 8 karakter.').max(128).optional(),
@@ -112,6 +114,7 @@ export const assetStatusEnumSchema = z.enum([
 ]);
 
 export const listAssetsQuerySchema = paginationQuerySchema.extend({
+	warrantyDays: z.coerce.number().int().min(0).max(365).optional(),
 	status: assetStatusEnumSchema.optional(),
 	categoryId: z.string().uuid('ID kategori tidak valid.').optional(),
 	homeLocationId: z.string().uuid('ID lokasi tidak valid.').optional(),

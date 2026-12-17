@@ -242,7 +242,8 @@ export async function createLoan(
 
 			const assets = await tx.asset.findMany({
 				where: { id: { in: Array.from(uniqueAssetIds) } },
-				include: {
+				select: {
+					...ordinaryAssetSelect,
 					category: true,
 					accessories: true,
 					loanItems: {
@@ -692,7 +693,8 @@ export async function returnLoanItem(
 		}
 
 		const updatedAsset = await tx.asset.findUniqueOrThrow({
-			where: { id: freshItem.assetId }
+			where: { id: freshItem.assetId },
+			select: ordinaryAssetSelect
 		});
 
 		await writeAuditLog(tx, {
