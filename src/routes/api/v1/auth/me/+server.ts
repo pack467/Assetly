@@ -7,8 +7,9 @@ export const GET: RequestHandler = async (event) => {
 		if (!event.locals.user) {
 			throw new AppError('UNAUTHENTICATED', 'Sesi login tidak ditemukan.');
 		}
+		const { id, name, email, role, isActive } = event.locals.user;
 		return json({
-			user: event.locals.user,
+			user: { id, name, email, role, isActive },
 			sessionId: event.locals.sessionId
 		});
 	} catch (err) {

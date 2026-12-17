@@ -242,7 +242,8 @@ export async function updateUser(
 
 		// BR-16 & 2C-1 §4.2: Periksa barang aktif (LoanItem sementara maupun AssetAssignment custody termasuk IN_SERVICE / READY_FOR_HANDOFF) di dalam transaksi setelah lockUsers
 		if (effectiveIsActive === false && freshTarget.isActive === true) {
-			const [activeLoanItemsCount, activeCustodyCount] = await Promise.all([
+			const [activePersonalSeats, activeLoanItemsCount, activeCustodyCount] = await Promise.all([
+				tx.licenseSeatAssignment.count({ where: { userId, releasedAt: null } }),
 				tx.loanItem.count({
 					where: {
 						returnedAt: null,
@@ -263,10 +264,10 @@ export async function updateUser(
 				})
 			]);
 
-			if (activeLoanItemsCount > 0 || activeCustodyCount > 0) {
+			if (activeLoanItemsCount > 0 || activeCustodyCount > 0 || activePersonalSeats > 0) {
 				throw new AppError(
 					'USER_HOLDS_ASSETS',
-					'Pengguna tidak boleh dinonaktifkan selama masih memegang barang pinjaman aktif atau alokasi tetap (custody).',
+					'Pengguna tidak boleh dinonaktifkan selama masih memegang pinjaman, alokasi tetap atau seat lisensi aktif.',
 					{
 						activeLoanItemsCount,
 						activeCustodyCount

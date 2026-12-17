@@ -190,6 +190,7 @@ model Department {
 }
 
 model Vendor {
+  licenseContracts LicenseContract[]
   serviceTickets MaintenanceTicket[]
   id        String   @id @default(uuid())
   code      String   @unique
@@ -205,6 +206,9 @@ model Vendor {
 }
 
 model User {
+  licenseSeats LicenseSeatAssignment[] @relation("PersonalSeat")
+  assignedLicenseSeats LicenseSeatAssignment[] @relation("SeatIssuer")
+  releasedLicenseSeats LicenseSeatAssignment[] @relation("SeatReleaser")
   stockTransactions         ConsumableStockTx[] @relation("StockActor")
   receivedStockTransactions ConsumableStockTx[] @relation("StockRecipient")
   gatePasses GatePass[]
@@ -306,6 +310,7 @@ model Category {
 // ---------------------------------------------------------------------
 
 model Asset {
+  licenseSeats LicenseSeatAssignment[]
   stockTransactions  ConsumableStockTx[]
   networkAllocations NetworkAllocation[]
   secrets AssetSecret[]
@@ -1094,4 +1099,61 @@ model CustodyDocument {
   issuedBy User         @relation("CustodyDocumentIssuer", fields: [issuedById], references: [id], onDelete: Restrict)
 
   @@index([issuedById])
+}
+
+enum ContractKind {
+  SOFTWARE
+  DOMAIN
+  SSL
+  CLOUD_VPS
+  HOSTING
+  ISP
+  PRINTER_RENTAL
+  VENDOR_MAINTENANCE
+}
+
+model LicenseContract {
+  id             String @id @default(uuid())
+  code           String @unique
+  kind           ContractKind
+  name           String
+  vendorId       String?
+  vendor         Vendor? @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  referenceNo    String?
+  startsOn       DateTime? @db.Date
+  expiresOn      DateTime? @db.Date
+  seatLimit      Int?
+  isActive       Boolean @default(true)
+  renewalVersion Int @default(0)
+  version        Int @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  licenseSeats   LicenseSeatAssignment[]
+
+  @@index([isActive, expiresOn])
+  @@index([vendorId, kind])
+}
+
+model LicenseSeatAssignment {
+  id            String @id @default(uuid())
+  contractId    String
+  contract      LicenseContract @relation(fields: [contractId], references: [id], onDelete: Restrict)
+  userId        String?
+  user          User? @relation("PersonalSeat", fields: [userId], references: [id], onDelete: Restrict)
+  assetId       String?
+  asset         Asset? @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  assignedById  String
+  assignedBy    User @relation("SeatIssuer", fields: [assignedById], references: [id], onDelete: Restrict)
+  assignedAt    DateTime @default(now())
+  createdAt     DateTime @default(now())
+  releasedAt    DateTime?
+  releasedById  String?
+  releasedBy    User? @relation("SeatReleaser", fields: [releasedById], references: [id], onDelete: Restrict)
+  releaseReason String?
+
+  @@index([contractId, releasedAt])
+  @@index([userId, releasedAt])
+  @@index([assetId, releasedAt])
+  @@index([assignedById])
+  @@index([releasedById])
 }

@@ -38,6 +38,10 @@ export type PolicyAction =
 	| 'ipam:manage'
 	| 'gate_pass:issue'
 	| 'gate_pass:document'
+	| 'license:read'
+	| 'license:manage'
+	| 'license:assign'
+	| 'license:release'
 	| 'employee:read'
 	| 'employee:manage'
 	| 'custody:read'
@@ -122,6 +126,10 @@ export function can(
 		case 'asset_secret:metadata':
 		case 'asset_secret:write':
 		case 'asset_secret:reveal':
+		case 'license:read':
+		case 'license:manage':
+		case 'license:assign':
+		case 'license:release':
 		case 'employee:read':
 		case 'employee:manage':
 		case 'custody:read':

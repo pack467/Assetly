@@ -41,6 +41,10 @@ const CUSTODY_ASSIGNMENT_INCLUDE = {
 			code: true,
 			name: true,
 			serialNumber: true,
+			licenseSeats: {
+				where: { releasedAt: null },
+				select: { contract: { select: { id: true, code: true, name: true } } }
+			},
 			status: true,
 			version: true,
 			categoryId: true,
@@ -152,12 +156,15 @@ function formatLoadedAssignmentDto(actor: PolicyUser, asg: LoadedAssignment) {
 				: null
 	}));
 
-	return mapCustodyAssignmentDto(actor, {
-		...asg,
-		events: enrichedEvents,
-		issueDocument: issueDoc,
-		returnDocument: returnDoc
-	});
+	return Object.assign(
+		mapCustodyAssignmentDto(actor, {
+			...asg,
+			events: enrichedEvents,
+			issueDocument: issueDoc,
+			returnDocument: returnDoc
+		}),
+		{ activeLicenseSeats: asg.asset.licenseSeats.map((s) => s.contract) }
+	);
 }
 
 async function loadAssignmentOrThrow(db: DbTx, id: string): Promise<LoadedAssignment> {

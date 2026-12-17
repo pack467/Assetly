@@ -5,6 +5,16 @@ export const logger = pino({
 	redact: {
 		paths: [
 			'totpCode',
+			...[
+				'productKey',
+				'licenseKey',
+				'activationCode',
+				'privateKey',
+				'token',
+				'secret',
+				'referenceNo',
+				'releaseReason'
+			].flatMap((key) => [key, '*.' + key]),
 			'secretValue',
 			'ASSET_VAULT_MASTER_KEY',
 			'ciphertext',
