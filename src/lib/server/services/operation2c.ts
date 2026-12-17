@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Operation2C } from '@prisma/client';
 import type { DbTx } from '$lib/server/audit';
-import { lockSyncOp, lockUsers } from '$lib/server/locks';
+import { lockGlobalGuard, lockSyncOp, lockUsers } from '$lib/server/locks';
 import {
 	assertCan,
 	type PolicyAction,
@@ -56,6 +56,7 @@ export async function lockAndCheckOperation2C(
 		actorId: string;
 		allL2UserIds: Iterable<string>;
 		opAction: string;
+		guardLastAdmin?: boolean;
 		requestHash: string;
 		requiredPolicyActions: Array<{ action: PolicyAction; resource?: PolicyResource }>;
 	}
@@ -65,6 +66,7 @@ export async function lockAndCheckOperation2C(
 }> {
 	const trimmedOpId = params.clientOpId.trim();
 	await lockSyncOp(tx, trimmedOpId);
+	if (params.guardLastAdmin) await lockGlobalGuard(tx, 'user_last_admin_guard');
 	const existingOp = await tx.operation2C.findUnique({
 		where: { clientOpId: trimmedOpId }
 	});

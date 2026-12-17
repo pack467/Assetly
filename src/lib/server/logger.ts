@@ -6,6 +6,15 @@ export const logger = pino({
 		paths: [
 			'totpCode',
 			...[
+				'accountIdentifier',
+				'systemName',
+				'accessScope',
+				'revocationRef',
+				'otp',
+				'pin',
+				'totp',
+				'fingerprintTemplate',
+				'recoveryCode',
 				'productKey',
 				'licenseKey',
 				'activationCode',

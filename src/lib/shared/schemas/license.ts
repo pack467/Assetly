@@ -14,7 +14,7 @@ export const tierNames = ['H-30', 'H-14', 'H-7', 'H-0'] as const;
 export const windows = [...tierNames, 'EXPIRED', 'UPCOMING', 'PERPETUAL'] as const;
 
 // K4: identifiers and administrative text only. Never echo the offending substring.
-function administrative(value: string) {
+export function administrative(value: string) {
 	const s = value.normalize('NFKC');
 	if (
 		/-----BEGIN|(?:[A-Z0-9]{5}[-\s]){4}[A-Z0-9]{5}|(?:product.?key|license.?key|activation.?code|private.?key|password|secret|token)\s*[:=]|ssh-(rsa|ed25519)|bearer\s+|[\p{Cc}\p{Cf}]/iu.test(

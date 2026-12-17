@@ -178,6 +178,8 @@ enum NotificationDeliveryStatus {
 // ---------------------------------------------------------------------
 
 model Department {
+  outgoingClearances ItClearance[] @relation("ClearanceOrigin")
+  incomingClearances ItClearance[] @relation("ClearanceDestination")
   stockTransactions ConsumableStockTx[]
   id        String   @id @default(uuid())
   code      String   @unique
@@ -206,6 +208,13 @@ model Vendor {
 }
 
 model User {
+  accountAccesses EmployeeAccountAccess[] @relation("AccountHolder")
+  accountsGranted EmployeeAccountAccess[] @relation("AccountGrantor")
+  accountsRevoked EmployeeAccountAccess[] @relation("AccountRevoker")
+  clearances ItClearance[] @relation("ClearanceEmployee")
+  clearancesOpened ItClearance[] @relation("ClearanceOpener")
+  clearancesClosed ItClearance[] @relation("ClearanceCloser")
+  clearanceDocuments ClearanceDocument[]
   licenseSeats LicenseSeatAssignment[] @relation("PersonalSeat")
   assignedLicenseSeats LicenseSeatAssignment[] @relation("SeatIssuer")
   releasedLicenseSeats LicenseSeatAssignment[] @relation("SeatReleaser")
@@ -1156,4 +1165,91 @@ model LicenseSeatAssignment {
   @@index([assetId, releasedAt])
   @@index([assignedById])
   @@index([releasedById])
+}
+
+enum AccessKind {
+  EMAIL
+  ERP
+  FILE_SERVER_NAS
+  VPN
+  WIFI_MAC
+  ATTENDANCE
+  DOOR_ACCESS
+  SAAS
+  OTHER
+}
+
+enum ClearanceReason {
+  RESIGN
+  TRANSFER
+}
+
+enum ClearanceState {
+  OPEN
+  FINALIZED
+  CANCELLED
+}
+
+model EmployeeAccountAccess {
+  id String @id @default(uuid())
+  employeeId String
+  kind AccessKind
+  systemName String
+  accountIdentifier String
+  accessScope String
+  grantedAt DateTime @default(now())
+  grantedById String
+  revokedAt DateTime?
+  revokedById String?
+  revocationRef String?
+  createdAt DateTime @default(now())
+  employee User @relation("AccountHolder", fields:[employeeId], references:[id], onDelete:Restrict)
+  grantedBy User @relation("AccountGrantor", fields:[grantedById], references:[id], onDelete:Restrict)
+  revokedBy User? @relation("AccountRevoker", fields:[revokedById], references:[id], onDelete:Restrict)
+  @@index([employeeId, revokedAt])
+  @@index([grantedById])
+  @@index([revokedById])
+}
+
+model ItClearance {
+  id String @id @default(uuid())
+  employeeId String
+  reason ClearanceReason
+  state ClearanceState @default(OPEN)
+  fromDepartmentId String?
+  toDepartmentId String?
+  openedById String
+  openedAt DateTime @default(now())
+  closedById String?
+  closedAt DateTime?
+  cancelReason String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  version Int @default(0)
+  employee User @relation("ClearanceEmployee", fields:[employeeId], references:[id], onDelete:Restrict)
+  openedBy User @relation("ClearanceOpener", fields:[openedById], references:[id], onDelete:Restrict)
+  closedBy User? @relation("ClearanceCloser", fields:[closedById], references:[id], onDelete:Restrict)
+  fromDepartment Department? @relation("ClearanceOrigin",fields:[fromDepartmentId],references:[id],onDelete:Restrict)
+  toDepartment Department? @relation("ClearanceDestination",fields:[toDepartmentId],references:[id],onDelete:Restrict)
+  document ClearanceDocument?
+  @@index([employeeId, openedAt])
+  @@index([state, openedAt])
+  @@index([fromDepartmentId])
+  @@index([toDepartmentId])
+  @@index([openedById])
+  @@index([closedById])
+}
+
+model ClearanceDocument {
+  id String @id @default(uuid())
+  clearanceId String @unique
+  documentNo String @unique
+  issuedAt DateTime @default(now())
+  issuedById String
+  templateVersion Int
+  snapshot Json
+  createdAt DateTime @default(now())
+  clearance ItClearance @relation(fields:[clearanceId],references:[id],onDelete:Restrict)
+  issuedBy User @relation(fields:[issuedById],references:[id],onDelete:Restrict)
+  @@index([issuedById])
 }

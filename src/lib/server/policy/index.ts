@@ -38,6 +38,14 @@ export type PolicyAction =
 	| 'ipam:manage'
 	| 'gate_pass:issue'
 	| 'gate_pass:document'
+	| 'account:read'
+	| 'account:grant'
+	| 'account:revoke'
+	| 'clearance:read'
+	| 'clearance:open'
+	| 'clearance:cancel'
+	| 'clearance:document'
+	| 'clearance:finalize'
 	| 'license:read'
 	| 'license:manage'
 	| 'license:assign'
@@ -72,6 +80,7 @@ export type PolicyAction =
 	| 'session:revoke';
 
 export interface PolicyResource {
+	employeeId?: string;
 	borrowerId?: string;
 	createdById?: string;
 	giverId?: string;
@@ -117,6 +126,13 @@ export function can(
 		case 'consumable:out':
 		case 'ipam:read':
 			return user.isActive === true && (role === 'ADMIN' || role === 'OFFICER');
+		case 'clearance:finalize':
+			return (
+				role === 'ADMIN' &&
+				user.isActive === true &&
+				!!resource?.employeeId &&
+				resource.employeeId !== user.id
+			);
 		case 'consumable:manage':
 		case 'consumable:in':
 		case 'consumable:correct':
@@ -126,6 +142,13 @@ export function can(
 		case 'asset_secret:metadata':
 		case 'asset_secret:write':
 		case 'asset_secret:reveal':
+		case 'account:read':
+		case 'account:grant':
+		case 'account:revoke':
+		case 'clearance:read':
+		case 'clearance:open':
+		case 'clearance:cancel':
+		case 'clearance:document':
 		case 'license:read':
 		case 'license:manage':
 		case 'license:assign':
