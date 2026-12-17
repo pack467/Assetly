@@ -26,6 +26,7 @@ enum AssetStatus {
   AVAILABLE         // Tersedia
   PENDING_APPROVAL  // Menunggu persetujuan
   BORROWED          // Dipinjam
+  ASSIGNED          // Dialokasikan tetap ke karyawan (Tahap 2C K1)
   DAMAGED           // Rusak (menunggu keputusan admin)
   IN_MAINTENANCE    // Dalam perbaikan
   LOST              // Hilang (hanya ditetapkan admin)
@@ -46,12 +47,40 @@ enum ItemCondition {
 }
 
 enum EvidencePurpose {
-  CHECKOUT      // foto saat pinjam
-  RETURN        // foto saat kembali
-  DAMAGE        // foto detail kerusakan
-  HANDOVER      // foto serah terima
-  MAINTENANCE   // foto terkait perbaikan
-  TICKET        // foto laporan / pengerjaan helpdesk
+  CHECKOUT            // foto saat pinjam
+  RETURN              // foto saat kembali
+  DAMAGE              // foto detail kerusakan
+  HANDOVER            // foto serah terima
+  MAINTENANCE         // foto terkait perbaikan
+  TICKET              // foto laporan / pengerjaan helpdesk
+  CUSTODY_ISSUE       // foto serah awal alokasi tetap karyawan (2C-1)
+  CUSTODY_RETURN      // foto penarikan fisik alokasi tetap karyawan (2C-1)
+  CUSTODY_SERVICE_IN  // foto penerimaan servis sementara aset custody (2C-1)
+  CUSTODY_SERVICE_OUT // foto penyerahan ulang pascaservis aset custody (2C-1)
+  CUSTODY_DAMAGE      // foto detail kerusakan aset custody (2C-1)
+  PM_EXECUTION        // foto pelaksanaan Preventive Maintenance (2C-4)
+}
+
+enum CustodyState {
+  WITH_EMPLOYEE
+  IN_SERVICE
+  READY_FOR_HANDOFF
+  CLOSED
+}
+
+enum CustodyEnd {
+  RETURNED
+  LOST
+  RETIRED
+}
+
+enum CustodyEventKind {
+  ISSUE
+  RETURN
+  SERVICE_IN
+  SERVICE_OUT
+  LOST
+  RETIRED
 }
 
 enum RiskLevel {
@@ -182,6 +211,8 @@ model User {
   updatedAssetSecrets AssetSecret[]
   departmentId String?
   department Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  employeeCode String?
+  jobTitle     String?
   @@index([departmentId])
 
   id            String   @id @default(uuid())
@@ -216,6 +247,12 @@ model User {
   outagesCreated          OutageAnnouncement[] @relation("OutageCreatedBy")
   outagesResolved         OutageAnnouncement[] @relation("OutageResolvedBy")
   notificationDeliveries  NotificationDelivery[]
+  operations2c            Operation2C[]          @relation("UserOperations2C")
+  assignmentsHeld         AssetAssignment[]      @relation("CustodyHolder")
+  assignmentsIssued       AssetAssignment[]      @relation("CustodyAssignedBy")
+  assignmentsEnded        AssetAssignment[]      @relation("CustodyEndedBy")
+  custodyEventsActed      CustodyEvent[]         @relation("CustodyEventActor")
+  custodyDocumentsIssued  CustodyDocument[]      @relation("CustodyDocumentIssuer")
 }
 
 model Session {
@@ -252,6 +289,7 @@ model Location {
   assets         Asset[]
   evidences      Evidence[]
   supportTickets SupportTicket[]
+  custodyEvents  CustodyEvent[] @relation("CustodyEventLocation")
 }
 
 model Category {
@@ -317,9 +355,10 @@ model Asset {
   category     Category            @relation(fields: [categoryId], references: [id])
   homeLocation Location?           @relation(fields: [homeLocationId], references: [id])
   accessories    AccessoryTemplate[]
-  loanItems      LoanItem[]
-  tickets        MaintenanceTicket[]
-  supportTickets SupportTicket[]
+  loanItems          LoanItem[]
+  tickets            MaintenanceTicket[]
+  supportTickets     SupportTicket[]
+  custodyAssignments AssetAssignment[]   @relation("AssetCustodyAssignments")
 
   // Catatan SQL Migration: memiliki partial unique index `asset_serial_number_ci_unique` pada LOWER(BTRIM("serialNumber")) WHERE "serialNumber" IS NOT NULL AND BTRIM("serialNumber") <> ''
   @@index([status])
@@ -374,8 +413,10 @@ model Evidence {
   riskReasons Json?     // daftar alasan, mis. ["MOCK_LOCATION","CLOCK_SKEW"]
 
   // Retensi foto fisik (BR-18): baris metadata tetap disimpan, berkas JPEG dihapus setelah lewat masa retensi
-  purgedAt    DateTime?
-  purgeReason String?
+  contentSha256  String?
+  purgePendingAt DateTime?
+  purgedAt       DateTime?
+  purgeReason    String?
 
   user     User?     @relation(fields: [userId], references: [id])
   location Location? @relation(fields: [locationId], references: [id])
@@ -386,9 +427,12 @@ model Evidence {
   handovers             Handover[]
   ticketFollowups       TicketFollowup[]
   supportTicketEvidence SupportTicketEvidence?
+  custodyEventPrimary   CustodyEvent?           @relation("CustodyEventEvidence")
+  custodyEventDamage    CustodyEvent?           @relation("CustodyEventDamageEvidence")
 
   @@index([userId, receivedAtServer])
   @@index([riskLevel])
+  @@index([purgedAt, purgePendingAt, receivedAtServer])
 }
 
 // ---------------------------------------------------------------------
@@ -559,6 +603,9 @@ model MaintenanceTicket {
   receiptEvidenceId        String?               @unique
   receiptEvidence          Evidence?             @relation(fields: [receiptEvidenceId], references: [id], onDelete: Restrict)
   gatePasses               GatePass[]
+  assignmentId             String?
+  assignment               AssetAssignment?      @relation("CustodyMaintenanceTickets", fields: [assignmentId], references: [id], onDelete: Restrict)
+  custodyEvents            CustodyEvent[]        @relation("CustodyEventTicket")
 
   id               String              @id @default(uuid())
   assetId          String
@@ -585,6 +632,7 @@ model MaintenanceTicket {
 
   @@index([vendorId])
   @@index([rmaNumber])
+  @@index([assignmentId])
 
   @@index([assetId])
   @@index([status])
@@ -954,4 +1002,96 @@ model NetworkAllocation {
   @@index([subnetId, releasedAt])
   @@index([assetId])
   @@index([locationId])
+}
+
+// ---------------------------------------------------------------------
+// TAHAP 2C-1: IDEMPOTENSI ONLINE, CUSTODY KARYAWAN & DOKUMEN BAST
+// ---------------------------------------------------------------------
+
+model Operation2C {
+  id          String   @id @default(uuid())
+  clientOpId  String   @unique
+  actorId     String
+  action      String
+  requestHash String
+  resultType  String
+  resultId    String
+  createdAt   DateTime @default(now())
+
+  actor User @relation("UserOperations2C", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([actorId, createdAt])
+}
+
+model AssetAssignment {
+  id           String       @id @default(uuid())
+  assetId      String
+  employeeId   String
+  assignedById String
+  assignedAt   DateTime     @default(now())
+  state        CustodyState @default(WITH_EMPLOYEE)
+  endedAt      DateTime?
+  endedById    String?
+  endReason    CustodyEnd?
+  version      Int          @default(0)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  asset              Asset               @relation("AssetCustodyAssignments", fields: [assetId], references: [id], onDelete: Restrict)
+  employee           User                @relation("CustodyHolder", fields: [employeeId], references: [id], onDelete: Restrict)
+  assignedBy         User                @relation("CustodyAssignedBy", fields: [assignedById], references: [id], onDelete: Restrict)
+  endedBy            User?               @relation("CustodyEndedBy", fields: [endedById], references: [id], onDelete: Restrict)
+  events             CustodyEvent[]
+  maintenanceTickets MaintenanceTicket[] @relation("CustodyMaintenanceTickets")
+
+  @@index([employeeId, endedAt])
+  @@index([assetId, assignedAt])
+  @@index([assignedById])
+  @@index([endedById])
+}
+
+model CustodyEvent {
+  id               String           @id @default(uuid())
+  assignmentId     String
+  kind             CustodyEventKind
+  actorId          String
+  occurredAt       DateTime         @default(now())
+  locationId       String?
+  ticketId         String?
+  condition        ItemCondition?
+  note             String?
+  decisionRef      String?
+  accessories      Json
+  evidenceId       String?          @unique
+  damageEvidenceId String?          @unique
+  createdAt        DateTime         @default(now())
+
+  assignment     AssetAssignment    @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
+  actor          User               @relation("CustodyEventActor", fields: [actorId], references: [id], onDelete: Restrict)
+  location       Location?          @relation("CustodyEventLocation", fields: [locationId], references: [id], onDelete: Restrict)
+  ticket         MaintenanceTicket? @relation("CustodyEventTicket", fields: [ticketId], references: [id], onDelete: Restrict)
+  evidence       Evidence?          @relation("CustodyEventEvidence", fields: [evidenceId], references: [id], onDelete: Restrict)
+  damageEvidence Evidence?          @relation("CustodyEventDamageEvidence", fields: [damageEvidenceId], references: [id], onDelete: Restrict)
+  document       CustodyDocument?
+
+  @@index([assignmentId, occurredAt])
+  @@index([actorId])
+  @@index([locationId])
+  @@index([ticketId])
+}
+
+model CustodyDocument {
+  id              String   @id @default(uuid())
+  eventId         String   @unique
+  documentNo      String   @unique
+  issuedAt        DateTime @default(now())
+  issuedById      String
+  templateVersion Int
+  snapshot        Json
+  createdAt       DateTime @default(now())
+
+  event    CustodyEvent @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  issuedBy User         @relation("CustodyDocumentIssuer", fields: [issuedById], references: [id], onDelete: Restrict)
+
+  @@index([issuedById])
 }

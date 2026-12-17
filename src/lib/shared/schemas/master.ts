@@ -107,6 +107,7 @@ export const assetStatusEnumSchema = z.enum([
 	'AVAILABLE',
 	'PENDING_APPROVAL',
 	'BORROWED',
+	'ASSIGNED',
 	'DAMAGED',
 	'IN_MAINTENANCE',
 	'LOST',
