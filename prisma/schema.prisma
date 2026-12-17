@@ -148,7 +148,36 @@ enum NotificationDeliveryStatus {
 // PENGGUNA & SESI
 // ---------------------------------------------------------------------
 
+model Department {
+  id        String   @id @default(uuid())
+  code      String   @unique
+  name      String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  assets    Asset[]
+  users     User[]
+}
+
+model Vendor {
+  id        String   @id @default(uuid())
+  code      String   @unique
+  name      String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  assets    Asset[]
+  address        String?
+  serviceContact String?
+  phone          String?
+  email          String?
+}
+
 model User {
+  departmentId String?
+  department Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  @@index([departmentId])
+
   id            String   @id @default(uuid())
   name          String
   email         String   @unique
@@ -232,6 +261,32 @@ model Category {
 // ---------------------------------------------------------------------
 
 model Asset {
+  departmentId      String?
+  department        Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  supplierId        String?
+  supplier          Vendor? @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  cpu               String?
+  ramGb             Int?
+  ramType           String?
+  storageGb         Int?
+  storageType       String?
+  os                String?
+  osEdition         String?
+  hostname          String?
+  macAddress        String?
+  remoteProvider    String?
+  remoteId          String?
+  poNumber          String?
+  purchasePrice     Decimal? @db.Decimal(14, 2)
+  warrantyStartsAt  DateTime?
+  warrantyExpiresAt DateTime?
+
+  @@index([departmentId])
+  @@index([supplierId])
+  @@index([warrantyExpiresAt])
+  @@index([hostname])
+  @@index([macAddress])
+
   id                String      @id @default(uuid())
   code              String      @unique   // kode terbaca manusia, mis. AST-0042
   qrToken           String      @unique   // isi QR: token acak, bukan kode berurutan
@@ -674,6 +729,11 @@ model OutageAnnouncement {
 }
 
 model NotificationDelivery {
+  claimedUntil    DateTime?
+  claimId         String?
+  nextAttemptAt   DateTime?
+  @@index([status, nextAttemptAt])
+
   id              String                     @id @default(uuid())
   dedupeKey       String                     @unique
   eventType       String
