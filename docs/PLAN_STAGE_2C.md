@@ -1,6 +1,6 @@
 # Tahap 2C — Siklus karyawan, lisensi & kepatuhan rutin
 
-**Status — DISETUJUI (keputusan K1–K6 dikonfirmasi penuh).** Milestone **2C-1 selesai** (238/238 tes lulus). Milestone 2C-2, 2C-3, dan 2C-4 belum dikerjakan.
+**Status — DISETUJUI (keputusan K1–K6 dikonfirmasi penuh).** Milestone **2C-1 selesai** (238/238 tes lulus). Milestone **2C-2 selesai** untuk lisensi dan kontrak. Milestone 2C-3 dan 2C-4 belum dikerjakan.
 
 Acuan utama ialah [PROJECT_SPEC](../PROJECT_SPEC.md) §0, 3.2, 4.4, 5–6, 9, 11–13 dan 15, [fitur tambahan](FITUR_TAMBAHAN_IT_SUPPORT.md) §2.5, 2.6, 2.10, 2.11, 2.17, 3–5, [asumsi](ASSUMPTIONS.md) dan [kontrak 2B](PLAN_STAGE_2B.md). Aturan bisnis §6 didahulukan. Persetujuan K1 diperlukan untuk menambah transisi yang saat ini belum diizinkan §5.3. Di awal implementasi, selaraskan spesifikasi dan asumsi dengan keputusan yang disetujui.
 
@@ -266,6 +266,8 @@ Setiap milestone mencakup Prisma dan SQL aditif, service, policy, DTO, API, UI, 
 - **Regresi** — approval/reject, handover sementara, shift, QR, mobile offline, tiket berkala, RMA vendor OUT/IN dan Gate Pass. Buka PDF A4 dengan aksesori panjang, verifikasi nomor, pembalikan pihak, foto, tanda tangan, cetak setelah master berubah dan setelah purge. Uji crash di antara klaim dan penghapusan.
 
 ### 2C-2 — Lisensi, seat dan pengingat
+
+**Implementasi** — migrasi `20261217210000_stage_2c2_licenses`, delapan operasi API ADMIN, dua layar lisensi, indikator seat perangkat, guard pengguna serta antrean LICENSE_EXPIRY. Rujuk [panduan operasi](DEPLOY.md) dan [tes integrasi](../tests/stage2c2.spec.ts). Kanal eksternal diuji dengan simulasi. Tidak ada perubahan rute mobile.
 
 **Bergantung pada 2C-1** untuk guard karyawan dan pembacaan aset. **Diterima bila** dashboard menampilkan kuota akurat, kontrak non-seat tidak dapat dialokasikan, dan masing-masing tingkat mengantre paling banyak satu pengiriman per siklus dan tujuan.
 
