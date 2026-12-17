@@ -281,4 +281,50 @@ describe('Milestone M6: Pengerasan Dual-Build, Backup + Restore Terverifikasi, &
 			}
 		}, 45_000);
 	});
+
+	describe('3. Kelengkapan Dokumentasi Operasional, Variabel Lingkungan, & SOP Pengguna Siap Cetak (M6)', () => {
+		it('memastikan .env.example, docs/DEPLOY.md, dan docs/SOP_PENGGUNA.md memuat seluruh variabel M5/2A/M6, prosedur backup-restore terverifikasi, serta panduan operasional lapangan lengkap', () => {
+			const root = process.cwd();
+			const envExample = fs.readFileSync(path.join(root, '.env.example'), 'utf8');
+			const deployDoc = fs.readFileSync(path.join(root, 'docs/DEPLOY.md'), 'utf8');
+			const sopDoc = fs.readFileSync(path.join(root, 'docs/SOP_PENGGUNA.md'), 'utf8');
+
+			for (const requiredEnvVar of [
+				'PUBLIC_BASE_URL=',
+				'PUBLIC_API_BASE_URL=',
+				'JOBS_ENABLED=',
+				'TICKET_AUTO_CLOSE_DAYS=',
+				'TELEGRAM_BOT_TOKEN=',
+				'TELEGRAM_IT_GROUP_CHAT_ID=',
+				'WHATSAPP_WEBHOOK_URL=',
+				'WHATSAPP_WEBHOOK_SECRET=',
+				'IT_ESCALATION_SUPERVISOR_CONTACT='
+			]) {
+				expect(envExample).toContain(requiredEnvVar);
+			}
+
+			for (const deployTopic of [
+				'PUBLIC_BASE_URL',
+				'TELEGRAM_BOT_TOKEN',
+				'WHATSAPP_WEBHOOK_URL',
+				'scripts/backup-restore.mjs',
+				'build:mobile',
+				'/api/v1/health'
+			]) {
+				expect(deployDoc).toContain(deployTopic);
+			}
+
+			expect(sopDoc).not.toContain('kerangka awal SOP Pengguna');
+			for (const sopTopic of [
+				'/m/cart',
+				'Berita Acara',
+				'/m/tickets',
+				'/lapor/',
+				'/m/sync',
+				'mock location'
+			]) {
+				expect(sopDoc).toContain(sopTopic);
+			}
+		});
+	});
 });

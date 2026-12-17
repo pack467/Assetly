@@ -33,6 +33,13 @@ Volume persisten yang menjaga data tetap aman saat kontainer dibuat ulang (`--fo
    - `CORS_ALLOWED_ORIGINS` (daftar origin terpisah koma tanpa wildcard `*`, mis. `https://localhost,capacitor://localhost`).
    - `ADDRESS_HEADER=x-forwarded-for` dan `XFF_DEPTH=1` (kedalaman proxy terpercaya di depan `app`; bawaan `1` untuk Caddy saja, naikkan ke `2` bila ada Cloudflare/Nginx/ALB tambahan di depan Caddy).
    - `CADDY_SITE_ADDRESS` (opsional: biarkan kosong atau `:80` untuk akses lokal di mesin yang sama via `http://localhost`, atau isi sesuai opsi HTTPS di Bagian 6).
+   - **Variabel Operasional M5, Helpdesk Tahap 2A, & Pilot M6:**
+     - `PUBLIC_BASE_URL`: URL dasar server (mis. `https://itam.kantor.co.id`) yang digunakan saat mencetak stiker **QR Lapor Cepat Ruangan** (`/lapor/<token>`).
+     - `PUBLIC_API_BASE_URL`: URL dasar server API yang disematkan ke build SPA Android Capacitor (`npm run build:mobile`).
+     - `JOBS_ENABLED=true` dan `TICKET_AUTO_CLOSE_DAYS=3`: Mengaktifkan _scheduler_ latar belakang untuk evaluasi keterlambatan pinjaman (tiap jam), tiket servis berkala (harian), retensi berkas foto `EVIDENCE_RETENTION_DAYS=365` (harian), serta peringatan SLA & penutupan otomatis tiket `SOLVED` lewat 3 hari (tiap 15 menit).
+     - `TELEGRAM_BOT_TOKEN` & `TELEGRAM_IT_GROUP_CHAT_ID`: Opsional untuk mengirim notifikasi instan tiket _Urgent_, laporan _QR Lapor Cepat_, peringatan SLA, dan eskalasi keterlambatan ke grup Telegram tim IT.
+     - `WHATSAPP_WEBHOOK_URL`, `WHATSAPP_WEBHOOK_SECRET` (tanda tangan HMAC-SHA256 `X-ITAM-Signature`), & `IT_ESCALATION_SUPERVISOR_CONTACT`: Opsional untuk pengiriman pesan ke WhatsApp Gateway HTTP JSON (WAHA / Fonnte / Wablas) dan eskalasi H+7 ke penanggung jawab.
+     - `MIN_APP_VERSION` (mis. `0.1.0`) & `SENTRY_DSN`: Opsional untuk menolak aplikasi Android versi usang (`426 APP_UPDATE_REQUIRED`) serta pemantauan galat produksi.
 3. Bangun dan jalankan seluruh stack:
    ```bash
    docker compose up -d --build
@@ -110,19 +117,48 @@ docker compose up -d app caddy
 curl -fsS http://localhost/api/v1/health
 ```
 
-## 5. Backup dan Restore
+## 5. Backup, Verifikasi Checksum, dan Uji Restore (`scripts/backup-restore.mjs`)
 
-### Backup Database PostgreSQL 18
+Sesuai `PROJECT_SPEC.md` Bagian 15, 16, dan 19 (M6), repositori menyediakan skrip lintas-platform `scripts/backup-restore.mjs` (tanpa dependensi eksternal tambahan) yang membungkus _dump_ database PostgreSQL (`db.dump`), arsip foto bukti privat `.storage/evidence` (`evidence.tar.gz`), serta manifes integritas `manifest.json` dan `SHA256SUMS`.
+
+> **Aturan Penyimpanan Backup:** Selalu salin folder hasil backup (`.backups/itam-backup-*`) ke **lokasi terpisah di luar server utama** (mis. NAS kantor, Object Storage S3/R2 terenkripsi, atau komputer admin) dan jalankan uji restore sebelum memulai _Pilot_.
+
+### 5.1 Membuat Backup Lengkap & Memverifikasi Checksum SHA-256
+
+- **Pada lingkungan Docker Compose (VPS / Mini PC):**
+  ```bash
+  node scripts/backup-restore.mjs backup --docker --out ./backups/itam-$(date +%F_%H%M%S)
+  node scripts/backup-restore.mjs verify --bundle ./backups/itam-YYYY-MM-DD_HHMMSS
+  ```
+- **Pada host dengan `pg_dump` lokal (Linux / Windows):**
+  ```bash
+  npm run backup
+  npm run backup:verify -- --bundle .backups/itam-backup-YYYY-MM-DDTHH-MM-SS-SSSZ
+  ```
+
+_(Alternatif perintah manual langsung via Docker CLI tetap didukung: `docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --no-owner --no-acl' > db.dump`.)_
+
+### 5.2 Prosedur Uji Restore ke Database Terpisah (Wajib Sebelum Pilot & Berkala)
+
+Skrip `restore` otomatis memverifikasi kecocokan `SHA256SUMS` pada `db.dump` serta `evidence.tar.gz` **sebelum** menyentuh database maupun folder foto target, dan mewajibkan flag pengaman `--confirm-overwrite`:
 
 ```bash
-docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > backup_$(date +%F).dump
+# Uji restore ke database verifikasi terpisah (itam_restore_test) & folder foto uji terpisah:
+node scripts/backup-restore.mjs restore \
+  --bundle ./backups/itam-YYYY-MM-DD_HHMMSS \
+  --target-db-url "postgresql://USER:PASS@127.0.0.1:5432/itam_restore_test?schema=public" \
+  --evidence-dir ./backups/restored-evidence-test \
+  --create-db \
+  --confirm-overwrite
+
+# Atau pada Docker Compose produksi saat pemulihan bencana:
+node scripts/backup-restore.mjs restore \
+  --docker \
+  --bundle ./backups/itam-YYYY-MM-DD_HHMMSS \
+  --confirm-overwrite
 ```
 
-### Restore Database PostgreSQL 18 (di lingkungan uji / pemulihan)
-
-```bash
-docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' < backup_YYYY-MM-DD.dump
-```
+Verifikasi otomatis end-to-end (termasuk pembuktian bahwa _partial unique index_ `one_active_loan_per_asset` dan _trigger_ `AuditLog` _append-only_ tetap aktif pasca-restore) juga dapat dijalankan kapan saja melalui `npx vitest run tests/m6.spec.ts`.
 
 ---
 
@@ -193,3 +229,35 @@ Berikut adalah **3 opsi penyediaan HTTPS** untuk server di jaringan lokal (mis. 
 
 1. **Jika semua perangkat berada di Wi-Fi rumah yang sama dan Anda tidak ingin memasang aplikasi tambahan (Tailscale) atau membeli domain:** Pilih **Opsi 3 (CA Internal Caddy `tls internal`)** dengan menyematkan sertifikat `root.crt` Caddy ke dalam `network_security_config.xml` saat mem-build APK Android pada Tahap 4C (sehingga APK langsung mempercayai mini PC, sedangkan di laptop admin cukup memasang `root.crt` sekali).
 2. **Jika Anda ingin sertifikat resmi Let's Encrypt tanpa pusing memasang `root.crt` dan sekaligus bisa mengakses mini PC dari luar rumah (4G/5G):** Pilih **Opsi 2 (Tailscale HTTPS)**.
+
+---
+
+## 7. Build APK Android (Capacitor), Pemantauan Kesehatan, & Checklist Pilot (M6)
+
+### 7.1 Membangun Target Statis Mobile (`build-mobile`) untuk Capacitor Android
+
+Aplikasi Android hanya memuat bundel SPA statis (`adapter-static`, `ssr = false`) yang berkomunikasi ke server API melalui `PUBLIC_API_BASE_URL`:
+
+```bash
+# 1. Bangun bundel SPA mobile dengan menunjuk ke URL HTTPS server ITAM:
+PUBLIC_API_BASE_URL=https://itam.domainanda.id npm run build:mobile
+
+# 2. Sinkronkan hasil build-mobile ke proyek Android Capacitor lalu buka di Android Studio:
+npx cap sync android
+npx cap open android
+```
+
+Pastikan pada `.env` server, variabel `CORS_ALLOWED_ORIGINS` memuat `https://localhost,capacitor://localhost` beserta domain HTTPS server Anda.
+
+### 7.2 Pemantauan Kesehatan Layanan (Uptime Kuma & Sentry)
+
+- **Uptime Kuma:** Arahkan monitor HTTP(s) ke `GET https://itam.domainanda.id/api/v1/health` (interval 60 detik, ekspektasi status `200` dengan body JSON `{"status":"ok","db":"ok"}`).
+- **Log Terstruktur & Audit Job:** Pantau riwayat eksekusi job latar belakang serta status pengiriman notifikasi Telegram/WhatsApp langsung dari menu Web Admin **`/admin/reports`** (panel _Status Job Terjadwal & Uji Kirim Notifikasi_).
+
+### 7.3 Daftar Periksa Pelaksanaan Pilot 2 Minggu (`PROJECT_SPEC.md` §19 M6)
+
+1. Daftarkan **10–20 barang** prioritas tinggi di `/admin/assets`, cetak dan tempel stiker QR barang serta stiker **QR Lapor Cepat Ruangan** di `/admin/locations`.
+2. Siapkan **3–5 akun petugas (`OFFICER`)** dan peminjam percontohan di `/admin/users`, serta minimal 2 kategori tiket SLA di `/admin/helpdesk`.
+3. Lakukan 1 kali siklus `backup` + uji `restore` ke database terpisah sesuai Bagian 5.2.
+4. Uji aplikasi lapangan di HP Android (termasuk kelas menengah-bawah): scan QR → foto kamera ber-watermark → mode pesawat (antrean `/m/sync`) → online kembali → konfirmasi serah terima & unduh PDF Berita Acara.
+5. Bagikan lembar cetak 1 halaman `docs/SOP_PENGGUNA.md` kepada petugas dan peminjam sebelum hari pertama pilot.
