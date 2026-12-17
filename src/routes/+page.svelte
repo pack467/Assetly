@@ -1,5 +1,14 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import { Capacitor } from '@capacitor/core';
+	import { goto } from '$app/navigation';
 	import { asset } from '$app/paths';
+
+	onMount(() => {
+		if (Capacitor.isNativePlatform()) {
+			goto('/m', { replaceState: true }).catch(() => {});
+		}
+	});
 </script>
 
 <main class="mx-auto flex min-h-screen max-w-3xl flex-col justify-center p-8">

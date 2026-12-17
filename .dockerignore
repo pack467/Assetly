@@ -3,14 +3,20 @@
 .env.*
 !.env.example
 
-# Dependensi & data lokal host
+# Dependensi, data lokal host, & arsip backup (jangan pernah masuk image Docker)
 node_modules
 .pgdata
+.pgdata-*
 .storage
+.backups
+backups
+*.dump
+*.tar.gz
 
 # Hasil build lokal & cache
 .svelte-kit
 build
+build-mobile
 android
 ios
 
