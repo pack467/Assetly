@@ -1,3 +1,4 @@
+import { guardProfile } from './clearanceGuard';
 import { Prisma } from '@prisma/client';
 import type { z } from 'zod';
 import { prisma } from '$lib/server/db';
@@ -253,6 +254,7 @@ export async function updateEmployeeProfile(
 				throw new AppError('NOT_FOUND', 'Data karyawan tidak ditemukan.');
 			}
 
+			await guardProfile(tx, existing, input);
 			if (input.expectedUpdatedAt) {
 				const expectedMs = new Date(input.expectedUpdatedAt).getTime();
 				if (existing.updatedAt.getTime() !== expectedMs) {

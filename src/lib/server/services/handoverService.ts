@@ -1,3 +1,4 @@
+import { assertNoOpenClearance } from './clearanceGuard';
 import { randomBytes } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '$lib/server/db';
@@ -218,6 +219,7 @@ export async function createHandover(
 	const created = await runInTx(outerTx, async (tx) => {
 		// Urutan lock baku: L2 (userIds ASC) -> L3 (loanId) -> L4 (evidenceId)
 		await lockUsers(tx, [giverId, receiverId]);
+		await assertNoOpenClearance(tx, receiverId);
 		await lockLoan(tx, input.loanId);
 
 		const loan = await tx.loan.findUnique({
@@ -374,6 +376,7 @@ export async function confirmHandover(
 	const updated = await runInTx(outerTx, async (tx) => {
 		// Urutan lock baku: L2 (userIds ASC) -> L3 (loanId) -> L4 (evidenceId)
 		await lockUsers(tx, [existing.giverId, existing.receiverId]);
+		await assertNoOpenClearance(tx, existing.receiverId);
 		await lockLoan(tx, existing.loanId);
 
 		// Baca ulang seluruh state di dalam transaksi setelah kunci diperoleh untuk mencegah TOCTOU & balapan antar-handover

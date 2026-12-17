@@ -1,3 +1,4 @@
+import { assertNoOpenClearance } from './clearanceGuard';
 import { createHash } from 'node:crypto';
 import { env } from '$env/dynamic/private';
 import { Prisma } from '@prisma/client';
@@ -301,6 +302,7 @@ export async function issueAssetAssignment(
 				};
 			}
 
+			await assertNoOpenClearance(tx, input.employeeId);
 			if (!preEmployee) {
 				throw new AppError('NOT_FOUND', 'Karyawan tujuan tidak ditemukan.', {
 					field: 'employeeId'
@@ -1508,6 +1510,7 @@ export async function handoffCustodyServiceOut(
 			}
 
 			// L3: ticket(32) -> custody(37)
+			await assertNoOpenClearance(tx, preAsg.employeeId);
 			await lockTicket(tx, input.ticketId);
 			await lockCustodies(tx, [preAsg.assetId]);
 

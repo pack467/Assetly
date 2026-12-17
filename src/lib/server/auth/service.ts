@@ -1,3 +1,4 @@
+import { lockUsers } from '$lib/server/locks';
 import { prisma } from '$lib/server/db';
 import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
@@ -91,6 +92,13 @@ export async function loginUser(params: LoginParams) {
 	let session;
 	try {
 		session = await prisma.$transaction(async (tx) => {
+			await lockUsers(tx, [user.id]);
+			if (
+				!(await tx.user.count({
+					where: { id: user.id, isActive: true, role: user.role, passwordHash: user.passwordHash }
+				}))
+			)
+				throw new AppError('UNAUTHENTICATED', 'Akun berubah. Silakan masuk kembali.');
 			if (matchedTotpStep !== null) {
 				const claimedStep = await tx.user.updateMany({
 					where: {

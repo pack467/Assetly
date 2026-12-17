@@ -1,7 +1,8 @@
+import { guardProfile, validateUserChange } from './clearanceGuard';
 import { lockAdmin, requireActiveMasters } from './cmdbService';
 import { Prisma } from '@prisma/client';
 import { prisma } from '$lib/server/db';
-import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
+import { type DbTx, DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
 import { lockGlobalGuard, lockUsers } from '$lib/server/locks';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
 import { hashPassword } from '$lib/server/auth/password';
@@ -240,82 +241,8 @@ export async function updateUser(
 		const effectiveRole = input.role ?? freshTarget.role;
 		const effectiveIsActive = input.isActive ?? freshTarget.isActive;
 
-		// BR-16 & 2C-1 §4.2: Periksa barang aktif (LoanItem sementara maupun AssetAssignment custody termasuk IN_SERVICE / READY_FOR_HANDOFF) di dalam transaksi setelah lockUsers
-		if (effectiveIsActive === false && freshTarget.isActive === true) {
-			const [activePersonalSeats, activeLoanItemsCount, activeCustodyCount] = await Promise.all([
-				tx.licenseSeatAssignment.count({ where: { userId, releasedAt: null } }),
-				tx.loanItem.count({
-					where: {
-						returnedAt: null,
-						asset: {
-							status: { notIn: ['LOST', 'RETIRED'] }
-						},
-						loan: {
-							borrowerId: userId,
-							status: { in: ['ACTIVE', 'PENDING_APPROVAL'] }
-						}
-					}
-				}),
-				tx.assetAssignment.count({
-					where: {
-						employeeId: userId,
-						endedAt: null
-					}
-				})
-			]);
-
-			if (activeLoanItemsCount > 0 || activeCustodyCount > 0 || activePersonalSeats > 0) {
-				throw new AppError(
-					'USER_HOLDS_ASSETS',
-					'Pengguna tidak boleh dinonaktifkan selama masih memegang pinjaman, alokasi tetap atau seat lisensi aktif.',
-					{
-						activeLoanItemsCount,
-						activeCustodyCount
-					}
-				);
-			}
-		}
-
-		// Cegah shift OPEN menggantung saat petugas dinonaktifkan atau diturunkan menjadi BORROWER (#13)
-		if (
-			(effectiveIsActive === false && freshTarget.isActive === true) ||
-			(effectiveRole === 'BORROWER' && freshTarget.role !== 'BORROWER')
-		) {
-			const openShiftsCount = await tx.shift.count({
-				where: {
-					userId,
-					status: 'OPEN'
-				}
-			});
-			if (openShiftsCount > 0) {
-				throw new AppError(
-					'INVALID_STATUS_TRANSITION',
-					'Pengguna tidak boleh dinonaktifkan atau diturunkan menjadi peminjam selama masih memiliki shift terbuka.',
-					{ openShiftsCount },
-					409
-				);
-			}
-		}
-
-		const wasActiveAdmin = freshTarget.role === 'ADMIN' && freshTarget.isActive;
-		const willRemainActiveAdmin = effectiveRole === 'ADMIN' && effectiveIsActive;
-
-		if (wasActiveAdmin && !willRemainActiveAdmin) {
-			const remainingActiveAdmins = await tx.user.count({
-				where: {
-					id: { not: userId },
-					role: 'ADMIN',
-					isActive: true
-				}
-			});
-			if (remainingActiveAdmins < 1) {
-				throw new AppError(
-					'VALIDATION_ERROR',
-					'Sistem wajib menyisakan minimal satu akun ADMIN yang aktif.',
-					{ field: input.isActive === false ? 'isActive' : 'role' }
-				);
-			}
-		}
+		await validateUserChange(tx, freshTarget, input);
+		await guardProfile(tx, freshTarget, input);
 
 		// Pastikan akun ber-role ADMIN selalu memiliki mfaSecret (fail-closed BR-19, #8)
 		const effectiveTotpSetup =
@@ -436,4 +363,40 @@ export async function listUserSessions(actor: PolicyUser | null | undefined, use
 	});
 
 	return { items: sessions };
+}
+
+export async function revokeSessionsInTx(tx: DbTx, actorId: string, userId: string, ip?: string) {
+	const { count } = await tx.session.updateMany({
+		where: { userId, revokedAt: null },
+		data: { revokedAt: new Date() }
+	});
+	await writeAuditLog(tx, {
+		actorId,
+		action: 'USER_SESSIONS_REVOKED',
+		entityType: 'User',
+		entityId: userId,
+		after: { count },
+		ip
+	});
+	return count;
+}
+export async function revokeAllSessions(
+	actor: PolicyUser | null | undefined,
+	userId: string,
+	ip?: string
+) {
+	assertCan(actor, 'session:revoke');
+	const count = await prisma.$transaction(async (tx) => {
+		await lockUsers(tx, [actor.id, userId]);
+		const fresh = await tx.user.findUnique({
+			where: { id: actor.id },
+			select: { id: true, isActive: true, role: true }
+		});
+		assertCan(fresh, 'session:revoke');
+		if (!(await tx.user.count({ where: { id: userId } })))
+			throw new AppError('NOT_FOUND', 'Pengguna tidak ditemukan.');
+		return revokeSessionsInTx(tx, actor.id, userId, ip);
+	});
+	clearRefreshGraceForUser(userId);
+	return { revokedSessionsCount: count };
 }

@@ -1,3 +1,4 @@
+import { assertNoOpenClearance } from './clearanceGuard';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '$lib/server/db';
@@ -318,6 +319,7 @@ export async function assignSeat(actor: Actor, contractId: string, input: unknow
 		v,
 		v.userId,
 		async (tx) => {
+			if (v.userId) await assertNoOpenClearance(tx, v.userId);
 			const c = await locked(tx, contractId);
 			if (v.userId && !(await tx.user.count({ where: { id: v.userId, isActive: true } })))
 				conflict('Pengguna tidak aktif.');

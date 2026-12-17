@@ -1,3 +1,4 @@
+import { assertNoOpenClearance } from './clearanceGuard';
 import { ordinaryAssetSelect } from '$lib/server/dto';
 import { Prisma, type LoanStatus } from '@prisma/client';
 import { prisma } from '$lib/server/db';
@@ -205,6 +206,7 @@ export async function createLoan(
 
 			// 2. Kunci & validasi keberadaan serta status aktif pelaku dan peminjam di dalam transaksi (L2) (#13)
 			await lockUsers(tx, [actor.id, borrowerId]);
+			await assertNoOpenClearance(tx, borrowerId);
 			const targetUserIds = Array.from(new Set([actor.id, borrowerId]));
 			const freshUsers = await tx.user.findMany({
 				where: { id: { in: targetUserIds } },
@@ -816,6 +818,7 @@ export async function approveLoan(
 	const updated = await prisma.$transaction(async (tx) => {
 		// Kunci user (L2) lalu pinjaman (L3) sebelum klaim status dan barang (L5) (#13)
 		await lockUsers(tx, [adminActor.id, existing.borrowerId]);
+		await assertNoOpenClearance(tx, existing.borrowerId);
 		await lockLoan(tx, loanId);
 
 		const [freshAdmin, freshBorrower] = await Promise.all([
@@ -858,6 +861,7 @@ export async function approveLoan(
 		const claimedLoan = await tx.loan.updateMany({
 			where: {
 				id: loanId,
+				borrowerId: existing.borrowerId,
 				status: 'PENDING_APPROVAL'
 			},
 			data: {

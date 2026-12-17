@@ -17,6 +17,8 @@ export const createUserSchema = z.object({
 });
 
 export const updateUserSchema = z.object({
+	// Employee identifiers are managed exclusively by the employee profile service.
+	employeeCode: z.never().optional(),
 	departmentId: z.string().uuid().nullish(),
 	name: z.string().trim().min(2, 'Nama minimal 2 karakter.').max(120).optional(),
 	role: roleEnumSchema.optional(),
