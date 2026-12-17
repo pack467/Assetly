@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
 import { lockGlobalGuard, lockUsers } from '$lib/server/locks';
@@ -111,36 +112,44 @@ export async function createUser(
 		totpSetup = generateTotpSecret(normalizedEmail);
 	}
 
-	const created = await prisma.$transaction(async (tx) => {
-		const user = await tx.user.create({
-			data: {
-				name: input.name.trim(),
-				email: normalizedEmail,
-				passwordHash,
-				role: input.role,
-				isActive: input.isActive ?? true,
-				mfaSecret: totpSetup?.secret ?? null
-			}
-		});
+	let created;
+	try {
+		created = await prisma.$transaction(async (tx) => {
+			const user = await tx.user.create({
+				data: {
+					name: input.name.trim(),
+					email: normalizedEmail,
+					passwordHash,
+					role: input.role,
+					isActive: input.isActive ?? true,
+					mfaSecret: totpSetup?.secret ?? null
+				}
+			});
 
-		await writeAuditLog(tx, {
-			actorId: adminActor.id,
-			action: 'USER_CREATED',
-			entityType: 'User',
-			entityId: user.id,
-			after: {
-				id: user.id,
-				name: user.name,
-				email: user.email,
-				role: user.role,
-				isActive: user.isActive,
-				hasTotp: Boolean(user.mfaSecret)
-			},
-			ip: ip ?? null
-		});
+			await writeAuditLog(tx, {
+				actorId: adminActor.id,
+				action: 'USER_CREATED',
+				entityType: 'User',
+				entityId: user.id,
+				after: {
+					id: user.id,
+					name: user.name,
+					email: user.email,
+					role: user.role,
+					isActive: user.isActive,
+					hasTotp: Boolean(user.mfaSecret)
+				},
+				ip: ip ?? null
+			});
 
-		return user;
-	}, DEFAULT_TX_OPTIONS);
+			return user;
+		}, DEFAULT_TX_OPTIONS);
+	} catch (err) {
+		if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+			throw new AppError('VALIDATION_ERROR', 'Email sudah terdaftar.', { field: 'email' });
+		}
+		throw err;
+	}
 
 	return {
 		user: {
@@ -298,21 +307,29 @@ export async function updateUser(
 			effectiveRole !== freshTarget.role ||
 			(effectiveIsActive === false && freshTarget.isActive === true);
 
-		const user = await tx.user.update({
-			where: { id: userId },
-			data: {
-				...(input.name !== undefined ? { name: input.name.trim() } : {}),
-				...(input.role !== undefined ? { role: input.role } : {}),
-				...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
-				...(passwordHash !== undefined ? { passwordHash } : {}),
-				...(effectiveTotpSetup
-					? {
-							mfaSecret: effectiveTotpSetup.secret,
-							lastTotpStep: null
-						}
-					: {})
+		let user;
+		try {
+			user = await tx.user.update({
+				where: { id: userId },
+				data: {
+					...(input.name !== undefined ? { name: input.name.trim() } : {}),
+					...(input.role !== undefined ? { role: input.role } : {}),
+					...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+					...(passwordHash !== undefined ? { passwordHash } : {}),
+					...(effectiveTotpSetup
+						? {
+								mfaSecret: effectiveTotpSetup.secret,
+								lastTotpStep: null
+							}
+						: {})
+				}
+			});
+		} catch (err) {
+			if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+				throw new AppError('VALIDATION_ERROR', 'Email sudah terdaftar.', { field: 'email' });
 			}
-		});
+			throw err;
+		}
 
 		// #8: Cabut seluruh sesi aktif segera dalam transaksi yang sama bila password, mfaSecret, role, atau status aktif berubah
 		let revokedSessionsCount = 0;

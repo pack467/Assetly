@@ -13,14 +13,16 @@ export const GET: RequestHandler = async (event) => {
 			page: url.searchParams.get('page') ?? undefined,
 			pageSize: url.searchParams.get('pageSize') ?? undefined,
 			loanId: url.searchParams.get('loanId') || undefined,
-			unconfirmedOnly: url.searchParams.get('unconfirmedOnly') || undefined
+			unconfirmedOnly: url.searchParams.get('unconfirmedOnly') || undefined,
+			participantSearch: url.searchParams.get('participantSearch') || undefined
 		});
 
 		const result = await listHandovers(event.locals.user, {
 			page: parsed.page,
 			pageSize: parsed.pageSize,
 			loanId: parsed.loanId,
-			unconfirmedOnly: parsed.unconfirmedOnly === 'true'
+			unconfirmedOnly: parsed.unconfirmedOnly === 'true',
+			participantSearch: parsed.participantSearch
 		});
 		return json(mapHandoverListResponseDto(event.locals.user, result));
 	} catch (err) {

@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { writeAuditLog } from '$lib/server/audit';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
@@ -43,28 +44,35 @@ export async function createCategory(
 		throw new AppError('VALIDATION_ERROR', 'Nama kategori sudah digunakan.', { field: 'name' });
 	}
 
-	const created = await prisma.$transaction(async (tx) => {
-		const category = await tx.category.create({
-			data: {
-				name: input.name.trim(),
-				requiresApproval: input.requiresApproval ?? false,
-				maintenanceIntervalDays: input.maintenanceIntervalDays ?? null
-			}
+	try {
+		const created = await prisma.$transaction(async (tx) => {
+			const category = await tx.category.create({
+				data: {
+					name: input.name.trim(),
+					requiresApproval: input.requiresApproval ?? false,
+					maintenanceIntervalDays: input.maintenanceIntervalDays ?? null
+				}
+			});
+
+			await writeAuditLog(tx, {
+				actorId: adminActor.id,
+				action: 'CATEGORY_CREATED',
+				entityType: 'Category',
+				entityId: category.id,
+				after: category,
+				ip: ip ?? null
+			});
+
+			return category;
 		});
 
-		await writeAuditLog(tx, {
-			actorId: adminActor.id,
-			action: 'CATEGORY_CREATED',
-			entityType: 'Category',
-			entityId: category.id,
-			after: category,
-			ip: ip ?? null
-		});
-
-		return category;
-	});
-
-	return { category: created };
+		return { category: created };
+	} catch (err) {
+		if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+			throw new AppError('VALIDATION_ERROR', 'Nama kategori sudah digunakan.', { field: 'name' });
+		}
+		throw err;
+	}
 }
 
 export async function updateCategory(
@@ -93,32 +101,39 @@ export async function updateCategory(
 		}
 	}
 
-	const updated = await prisma.$transaction(async (tx) => {
-		const category = await tx.category.update({
-			where: { id },
-			data: {
-				...(input.name !== undefined ? { name: input.name.trim() } : {}),
-				...(input.requiresApproval !== undefined
-					? { requiresApproval: input.requiresApproval }
-					: {}),
-				...(input.maintenanceIntervalDays !== undefined
-					? { maintenanceIntervalDays: input.maintenanceIntervalDays }
-					: {})
-			}
+	try {
+		const updated = await prisma.$transaction(async (tx) => {
+			const category = await tx.category.update({
+				where: { id },
+				data: {
+					...(input.name !== undefined ? { name: input.name.trim() } : {}),
+					...(input.requiresApproval !== undefined
+						? { requiresApproval: input.requiresApproval }
+						: {}),
+					...(input.maintenanceIntervalDays !== undefined
+						? { maintenanceIntervalDays: input.maintenanceIntervalDays }
+						: {})
+				}
+			});
+
+			await writeAuditLog(tx, {
+				actorId: adminActor.id,
+				action: 'CATEGORY_UPDATED',
+				entityType: 'Category',
+				entityId: category.id,
+				before: existing,
+				after: category,
+				ip: ip ?? null
+			});
+
+			return category;
 		});
 
-		await writeAuditLog(tx, {
-			actorId: adminActor.id,
-			action: 'CATEGORY_UPDATED',
-			entityType: 'Category',
-			entityId: category.id,
-			before: existing,
-			after: category,
-			ip: ip ?? null
-		});
-
-		return category;
-	});
-
-	return { category: updated };
+		return { category: updated };
+	} catch (err) {
+		if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+			throw new AppError('VALIDATION_ERROR', 'Nama kategori sudah digunakan.', { field: 'name' });
+		}
+		throw err;
+	}
 }

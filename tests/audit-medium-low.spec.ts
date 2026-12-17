@@ -8,6 +8,13 @@ import { signAccessToken } from '../src/lib/server/auth/tokens';
 import type { PolicyUser } from '../src/lib/server/policy';
 import { processSyncBatch } from '../src/lib/server/services/syncService';
 import { uploadEvidence } from '../src/lib/server/services/evidenceService';
+import { createCategory } from '../src/lib/server/services/categoryService';
+import { createLocation } from '../src/lib/server/services/locationService';
+import { createUser } from '../src/lib/server/services/userService';
+import { createAsset } from '../src/lib/server/services/assetService';
+import { GET as getHandoversHandler } from '../src/routes/api/v1/handovers/+server';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createMobileApiClient } from '../src/lib/client/api';
 import { createMemoryTokenStorage } from '../src/lib/client/tokenStorage';
 import { createMemoryOfflineQueueStorage } from '../src/lib/client/offlineQueue';
@@ -460,6 +467,235 @@ describe('Audit Sisa Temuan SEDANG (S-02, S-06, S-07, S-09, S-10) & RENDAH (R-01
 
 			expect(forgedBackdated.evidence.riskLevel).toBe('SUSPICIOUS');
 			expect(forgedBackdated.evidence.riskReasons).toContain('CLOCK_SKEW_LARGE');
+		});
+	});
+
+	describe('[S-09] Penanganan Balapan P2002 Spesifik per Field & Unique Index Case-Insensitive Master Data', () => {
+		it('mendaftarkan unique index case-insensitive di PostgreSQL dan memetakan balapan paralel P2002 di categoryService, locationService, userService, serta assetService menjadi AppError VALIDATION_ERROR berbahasa Indonesia jelas', async () => {
+			const suffix = randomUUID().slice(0, 8);
+			const pwdHash = await hashPassword('AuditS09!2026');
+			const adminDb = await prisma.user.create({
+				data: {
+					name: `Admin S09 ${suffix}`,
+					email: `admin-s09-${suffix}@itam.local`,
+					passwordHash: pwdHash,
+					role: 'ADMIN',
+					isActive: true
+				}
+			});
+			const adminActor: PolicyUser = { id: adminDb.id, role: 'ADMIN', isActive: true };
+
+			// 1. Verifikasi keberadaan unique index case-insensitive di katalog PostgreSQL
+			const pgIndexes = await prisma.$queryRaw<Array<{ indexname: string }>>`
+				SELECT indexname
+				FROM pg_indexes
+				WHERE schemaname = 'public'
+				  AND indexname IN (
+				    'asset_serial_number_ci_unique',
+				    'asset_code_ci_unique',
+				    'category_name_ci_unique',
+				    'location_name_ci_unique',
+				    'user_email_ci_unique'
+				  )
+			`;
+			const indexNames = pgIndexes.map((r) => r.indexname);
+			expect(indexNames).toContain('asset_serial_number_ci_unique');
+			expect(indexNames).toContain('asset_code_ci_unique');
+			expect(indexNames).toContain('category_name_ci_unique');
+			expect(indexNames).toContain('location_name_ci_unique');
+			expect(indexNames).toContain('user_email_ci_unique');
+
+			// 2. Balapan paralel createCategory dengan beda kapitalisasi -> tepat 1 sukses, 1 ditolak VALIDATION_ERROR field=name (bukan 500 P2002!)
+			const catResults = await Promise.allSettled([
+				createCategory(adminActor, {
+					name: `Kategori Balap ${suffix}`,
+					requiresApproval: false
+				}),
+				createCategory(adminActor, {
+					name: `kategori balap ${suffix.toUpperCase()}`,
+					requiresApproval: false
+				})
+			]);
+			const catOk = catResults.filter((r) => r.status === 'fulfilled');
+			const catFail = catResults.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+			expect(catOk).toHaveLength(1);
+			expect(catFail).toHaveLength(1);
+			expect(catFail[0].reason).toMatchObject({
+				code: 'VALIDATION_ERROR',
+				status: 400,
+				details: { field: 'name' }
+			});
+			expect(String(catFail[0].reason.message)).toMatch(/kategori/i);
+
+			// 3. Balapan paralel createLocation -> 1 sukses, 1 VALIDATION_ERROR field=name
+			const locResults = await Promise.allSettled([
+				createLocation(adminActor, { name: `Gedung Balap ${suffix}`, radiusM: 100 }),
+				createLocation(adminActor, {
+					name: `GEDUNG BALAP ${suffix.toUpperCase()}`,
+					radiusM: 100
+				})
+			]);
+			const locOk = locResults.filter((r) => r.status === 'fulfilled');
+			const locFail = locResults.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+			expect(locOk).toHaveLength(1);
+			expect(locFail).toHaveLength(1);
+			expect(locFail[0].reason).toMatchObject({
+				code: 'VALIDATION_ERROR',
+				status: 400,
+				details: { field: 'name' }
+			});
+			expect(String(locFail[0].reason.message)).toMatch(/lokasi/i);
+
+			// 4. Balapan paralel createUser -> 1 sukses, 1 VALIDATION_ERROR field=email
+			const userResults = await Promise.allSettled([
+				createUser(adminActor, {
+					name: 'User Balap A',
+					email: `balap-${suffix}@itam.local`,
+					password: 'PasswordBalap!123',
+					role: 'BORROWER',
+					isActive: true
+				}),
+				createUser(adminActor, {
+					name: 'User Balap B',
+					email: `BALAP-${suffix.toUpperCase()}@ITAM.LOCAL`,
+					password: 'PasswordBalap!123',
+					role: 'BORROWER',
+					isActive: true
+				})
+			]);
+			const userOk = userResults.filter((r) => r.status === 'fulfilled');
+			const userFail = userResults.filter(
+				(r): r is PromiseRejectedResult => r.status === 'rejected'
+			);
+			expect(userOk).toHaveLength(1);
+			expect(userFail).toHaveLength(1);
+			expect(userFail[0].reason).toMatchObject({
+				code: 'VALIDATION_ERROR',
+				status: 400,
+				details: { field: 'email' }
+			});
+			expect(String(userFail[0].reason.message)).toMatch(/email/i);
+
+			// 5. Balapan paralel createAsset dengan serialNumber sama -> 1 sukses, 1 VALIDATION_ERROR field=serialNumber
+			const createdCatId = (
+				catOk[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof createCategory>>>
+			).value.category.id;
+			const snResults = await Promise.allSettled([
+				createAsset(adminActor, {
+					name: 'Laptop Balap SN 1',
+					categoryId: createdCatId,
+					serialNumber: `sn-race-${suffix}`
+				}),
+				createAsset(adminActor, {
+					name: 'Laptop Balap SN 2',
+					categoryId: createdCatId,
+					serialNumber: `SN-RACE-${suffix.toUpperCase()}`
+				})
+			]);
+			const snOk = snResults.filter((r) => r.status === 'fulfilled');
+			const snFail = snResults.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+			expect(snOk).toHaveLength(1);
+			expect(snFail).toHaveLength(1);
+			expect(snFail[0].reason).toMatchObject({
+				code: 'VALIDATION_ERROR',
+				status: 400,
+				details: { field: 'serialNumber' }
+			});
+			expect(String(snFail[0].reason.message)).toMatch(/nomor seri/i);
+		});
+	});
+
+	describe('[S-10] Pencarian Kandidat Penerima Handover (>100 User) & Paginasi Halaman Admin Users', () => {
+		it('menemukan kandidat penerima ke-105 lewat ?participantSearch= pada GET /api/v1/handovers (tanpa membocorkan email ke BORROWER) serta menyediakan UI pencarian penerima di /m/handovers dan paginasi di /admin/users', async () => {
+			const suffix = randomUUID().slice(0, 8);
+			const pwdHash = await hashPassword('AuditS10!2026');
+
+			// Buat 105 user aktif berawalan "AAA..." hingga "ZZZ Target 105" agar user ZZZ berada di luar 100 pertama
+			const bulkUsersData = Array.from({ length: 104 }, (_, idx) => ({
+				name: `AAA Kandidat ${String(idx + 1).padStart(3, '0')} ${suffix}`,
+				email: `aaa-s10-${idx + 1}-${suffix}@itam.local`,
+				passwordHash: pwdHash,
+				role: 'BORROWER' as const,
+				isActive: true
+			}));
+			await prisma.user.createMany({ data: bulkUsersData });
+
+			const target105 = await prisma.user.create({
+				data: {
+					name: `ZZZ Penerima SeratusLima ${suffix}`,
+					email: `zzz-secret105-${suffix}@itam.local`,
+					passwordHash: pwdHash,
+					role: 'BORROWER',
+					isActive: true
+				}
+			});
+
+			const borrowerCallerDb = await prisma.user.create({
+				data: {
+					name: `Borrower Caller S10 ${suffix}`,
+					email: `bor-caller-s10-${suffix}@itam.local`,
+					passwordHash: pwdHash,
+					role: 'BORROWER',
+					isActive: true
+				}
+			});
+			const borrowerCaller: PolicyUser = {
+				id: borrowerCallerDb.id,
+				role: 'BORROWER',
+				isActive: true
+			};
+
+			// Tanpa participantSearch, ZZZ terpotong batas 100 user
+			const defaultRes = await getHandoversHandler({
+				url: new URL('http://localhost/api/v1/handovers?pageSize=5'),
+				locals: { requestId: 'req-s10-def', user: borrowerCaller, sessionId: 'sid' }
+			} as never);
+			expect(defaultRes.status).toBe(200);
+			const defaultBody = await defaultRes.json();
+			expect(defaultBody.participants.length).toBe(100);
+			expect(defaultBody.participants.some((p: { id: string }) => p.id === target105.id)).toBe(
+				false
+			);
+
+			// Dengan ?participantSearch=SeratusLima, user ke-105 ditemukan dan emailnya tetap tidak bocor ke BORROWER
+			const searchRes = await getHandoversHandler({
+				url: new URL(
+					`http://localhost/api/v1/handovers?pageSize=5&participantSearch=${encodeURIComponent(`SeratusLima ${suffix}`)}`
+				),
+				locals: { requestId: 'req-s10-src', user: borrowerCaller, sessionId: 'sid' }
+			} as never);
+			expect(searchRes.status).toBe(200);
+			const searchBody = await searchRes.json();
+			const found105 = searchBody.participants.find((p: { id: string }) => p.id === target105.id);
+			expect(found105).toBeTruthy();
+			expect(found105).not.toHaveProperty('email');
+
+			// BORROWER juga tidak bisa melakukan probing email rahasia lewat participantSearch
+			const emailProbeRes = await getHandoversHandler({
+				url: new URL(
+					`http://localhost/api/v1/handovers?pageSize=5&participantSearch=${encodeURIComponent(`zzz-secret105-${suffix}`)}`
+				),
+				locals: { requestId: 'req-s10-probe', user: borrowerCaller, sessionId: 'sid' }
+			} as never);
+			const emailProbeBody = await emailProbeRes.json();
+			expect(emailProbeBody.participants.some((p: { id: string }) => p.id === target105.id)).toBe(
+				false
+			);
+
+			// Verifikasi UI /m/handovers memiliki pencarian participantSearch via mobileApi & /admin/users memiliki kontrol paginasi
+			const mobileHandoverSvelte = readFileSync(
+				join(process.cwd(), 'src/routes/m/handovers/+page.svelte'),
+				'utf8'
+			);
+			expect(mobileHandoverSvelte).toContain('participantSearch');
+
+			const adminUsersSvelte = readFileSync(
+				join(process.cwd(), 'src/routes/admin/users/+page.svelte'),
+				'utf8'
+			);
+			expect(adminUsersSvelte).toContain('totalPages');
+			expect(adminUsersSvelte).toContain('Sebelumnya');
+			expect(adminUsersSvelte).toContain('Berikutnya');
 		});
 	});
 });

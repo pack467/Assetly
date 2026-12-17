@@ -27,6 +27,14 @@
 	let successMsg = $state('');
 	let totpSetupInfo = $state<{ secret: string; uri: string; email: string } | null>(null);
 
+	let searchQuery = $state('');
+	let filterRole = $state<'' | 'ADMIN' | 'OFFICER' | 'BORROWER'>('');
+	let filterStatus = $state<'' | 'true' | 'false'>('');
+	let currentPage = $state(1);
+	let pageSize = $state(25);
+	let totalUsers = $state(0);
+	let totalPages = $state(1);
+
 	let editingId = $state<string | null>(null);
 	let name = $state('');
 	let email = $state('');
@@ -40,17 +48,40 @@
 	let sessions = $state<SessionItem[]>([]);
 	let loadingSessions = $state(false);
 
-	async function loadUsers() {
+	async function loadUsers(targetPage = currentPage) {
 		loading = true;
 		try {
-			const res = await fetch('/api/v1/users?pageSize=100');
+			const qs = new URLSearchParams({
+				page: String(Math.max(1, targetPage)),
+				pageSize: String(pageSize)
+			});
+			if (searchQuery.trim()) {
+				qs.set('search', searchQuery.trim());
+			}
+			if (filterRole) {
+				qs.set('role', filterRole);
+			}
+			if (filterStatus) {
+				qs.set('isActive', filterStatus);
+			}
+
+			const res = await fetch(`/api/v1/users?${qs.toString()}`);
 			const data = await res.json();
 			if (res.ok) {
 				users = data.items ?? [];
+				currentPage = data.pagination?.page ?? targetPage;
+				totalUsers = data.pagination?.total ?? users.length;
+				totalPages = data.pagination?.totalPages ?? 1;
 			}
 		} finally {
 			loading = false;
 		}
+	}
+
+	function handleFilterSubmit(e: SubmitEvent) {
+		e.preventDefault();
+		currentPage = 1;
+		loadUsers(1);
 	}
 
 	function startEdit(u: UserItem) {
@@ -285,6 +316,49 @@
 
 		<div class="space-y-6 lg:col-span-2">
 			<div class="rounded-xl border border-slate-200 bg-white shadow-xs">
+				<form
+					onsubmit={handleFilterSubmit}
+					class="flex flex-wrap items-center gap-2.5 border-b border-slate-200 p-4"
+				>
+					<input
+						type="search"
+						bind:value={searchQuery}
+						placeholder="Cari nama atau email pengguna..."
+						class="min-w-[200px] flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+					/>
+					<select
+						bind:value={filterRole}
+						onchange={() => {
+							currentPage = 1;
+							loadUsers(1);
+						}}
+						class="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+					>
+						<option value="">Semua Peran</option>
+						<option value="BORROWER">Peminjam</option>
+						<option value="OFFICER">Petugas</option>
+						<option value="ADMIN">Admin</option>
+					</select>
+					<select
+						bind:value={filterStatus}
+						onchange={() => {
+							currentPage = 1;
+							loadUsers(1);
+						}}
+						class="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+					>
+						<option value="">Semua Status</option>
+						<option value="true">Aktif</option>
+						<option value="false">Nonaktif</option>
+					</select>
+					<button
+						type="submit"
+						class="rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800"
+					>
+						Cari
+					</button>
+				</form>
+
 				<div class="overflow-x-auto">
 					<table class="w-full text-left text-sm">
 						<thead class="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
@@ -301,6 +375,12 @@
 							{#if loading}
 								<tr>
 									<td colspan="6" class="px-4 py-6 text-center text-slate-500">Memuat data...</td>
+								</tr>
+							{:else if users.length === 0}
+								<tr>
+									<td colspan="6" class="px-4 py-6 text-center text-slate-500">
+										Tidak ada pengguna yang cocok dengan filter pencarian.
+									</td>
 								</tr>
 							{:else}
 								{#each users as u (u.id)}
@@ -350,6 +430,33 @@
 							{/if}
 						</tbody>
 					</table>
+				</div>
+
+				<div
+					class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600"
+				>
+					<div>
+						Total <strong>{totalUsers}</strong> pengguna · Halaman <strong>{currentPage}</strong>
+						dari <strong>{totalPages}</strong>
+					</div>
+					<div class="flex items-center gap-2">
+						<button
+							type="button"
+							disabled={loading || currentPage <= 1}
+							onclick={() => loadUsers(currentPage - 1)}
+							class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+						>
+							Sebelumnya
+						</button>
+						<button
+							type="button"
+							disabled={loading || currentPage >= totalPages}
+							onclick={() => loadUsers(currentPage + 1)}
+							class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+						>
+							Berikutnya
+						</button>
+					</div>
 				</div>
 			</div>
 

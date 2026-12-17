@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import QRCode from 'qrcode';
-import type { AssetStatus, Prisma } from '@prisma/client';
+import { Prisma, type AssetStatus } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { DEFAULT_TX_OPTIONS, writeAuditLog, type DbTx } from '$lib/server/audit';
 import { lockGlobalGuard, lockLoan, trackAssetRowLockInTest } from '$lib/server/locks';
@@ -23,6 +23,30 @@ import type {
 // BR-23: Isi QR adalah qrToken acak kriptografis, bukan kode berurutan
 export function generateRandomQrToken(): string {
 	return randomBytes(18).toString('base64url');
+}
+
+function rethrowIfAssetUniqueConstraintError(err: unknown): void {
+	if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== 'P2002') {
+		return;
+	}
+	const targetText = `${JSON.stringify(err.meta ?? {})} ${err.message}`;
+	if (/serial_?number/i.test(targetText)) {
+		throw new AppError(
+			'VALIDATION_ERROR',
+			'Nomor seri tersebut sudah digunakan pada barang lain.',
+			{ field: 'serialNumber' }
+		);
+	}
+	if (/qr_?token/i.test(targetText)) {
+		throw new AppError(
+			'VALIDATION_ERROR',
+			'Token QR barang bentrok. Silakan coba simpan kembali.',
+			{ field: 'qrToken' }
+		);
+	}
+	throw new AppError('VALIDATION_ERROR', 'Kode barang tersebut sudah digunakan.', {
+		field: 'code'
+	});
 }
 
 export async function generateQrSvg(qrToken: string): Promise<string> {
@@ -450,85 +474,93 @@ export async function createAsset(
 		? new Date(Date.now() + category.maintenanceIntervalDays * 86400_000)
 		: null;
 
-	const created = await prisma.$transaction(async (tx) => {
-		const code = input.code ? input.code.trim().toUpperCase() : await generateNextAssetCode(tx);
+	let created;
+	try {
+		created = await prisma.$transaction(async (tx) => {
+			const code = input.code ? input.code.trim().toUpperCase() : await generateNextAssetCode(tx);
 
-		if (input.code) {
-			const existingCode = await tx.asset.findUnique({ where: { code } });
-			if (existingCode) {
-				throw new AppError('VALIDATION_ERROR', `Kode barang ${code} sudah digunakan.`, {
-					field: 'code'
+			if (input.code) {
+				const existingCode = await tx.asset.findFirst({
+					where: { code: { equals: code, mode: 'insensitive' } }
 				});
+				if (existingCode) {
+					throw new AppError('VALIDATION_ERROR', `Kode barang ${code} sudah digunakan.`, {
+						field: 'code'
+					});
+				}
 			}
-		}
 
-		if (normalizedSerialNumber) {
-			const existingSn = await tx.asset.findFirst({
-				where: {
-					serialNumber: { equals: normalizedSerialNumber, mode: 'insensitive' }
-				},
-				select: { id: true, code: true }
-			});
-			if (existingSn) {
-				throw new AppError(
-					'VALIDATION_ERROR',
-					`Nomor seri "${normalizedSerialNumber}" sudah digunakan pada barang ${existingSn.code}.`,
-					{ field: 'serialNumber', existingAssetCode: existingSn.code }
-				);
+			if (normalizedSerialNumber) {
+				const existingSn = await tx.asset.findFirst({
+					where: {
+						serialNumber: { equals: normalizedSerialNumber, mode: 'insensitive' }
+					},
+					select: { id: true, code: true }
+				});
+				if (existingSn) {
+					throw new AppError(
+						'VALIDATION_ERROR',
+						`Nomor seri "${normalizedSerialNumber}" sudah digunakan pada barang ${existingSn.code}.`,
+						{ field: 'serialNumber', existingAssetCode: existingSn.code }
+					);
+				}
 			}
-		}
 
-		const qrToken = generateRandomQrToken();
+			const qrToken = generateRandomQrToken();
 
-		const asset = await tx.asset.create({
-			data: {
-				code,
-				qrToken,
-				name: input.name.trim(),
-				categoryId: input.categoryId,
-				serialNumber: normalizedSerialNumber,
-				status: 'AVAILABLE',
-				homeLocationId: input.homeLocationId ?? null,
-				photoUrl: input.photoUrl?.trim() || null,
-				purchasedAt: purchasedAtDate,
-				notes: input.notes?.trim() || null,
-				nextMaintenanceAt,
-				...(input.accessories && input.accessories.length > 0
-					? {
-							accessories: {
-								create: input.accessories.map((acc) => ({
-									name: acc.name.trim(),
-									quantity: acc.quantity ?? 1
-								}))
+			const asset = await tx.asset.create({
+				data: {
+					code,
+					qrToken,
+					name: input.name.trim(),
+					categoryId: input.categoryId,
+					serialNumber: normalizedSerialNumber,
+					status: 'AVAILABLE',
+					homeLocationId: input.homeLocationId ?? null,
+					photoUrl: input.photoUrl?.trim() || null,
+					purchasedAt: purchasedAtDate,
+					notes: input.notes?.trim() || null,
+					nextMaintenanceAt,
+					...(input.accessories && input.accessories.length > 0
+						? {
+								accessories: {
+									create: input.accessories.map((acc) => ({
+										name: acc.name.trim(),
+										quantity: acc.quantity ?? 1
+									}))
+								}
 							}
-						}
-					: {})
-			},
-			include: {
-				category: true,
-				homeLocation: true,
-				accessories: true
-			}
-		});
+						: {})
+				},
+				include: {
+					category: true,
+					homeLocation: true,
+					accessories: true
+				}
+			});
 
-		await writeAuditLog(tx, {
-			actorId: adminActor.id,
-			action: 'ASSET_CREATED',
-			entityType: 'Asset',
-			entityId: asset.id,
-			after: {
-				id: asset.id,
-				code: asset.code,
-				name: asset.name,
-				categoryId: asset.categoryId,
-				serialNumber: asset.serialNumber,
-				status: asset.status
-			},
-			ip: ip ?? null
-		});
+			await writeAuditLog(tx, {
+				actorId: adminActor.id,
+				action: 'ASSET_CREATED',
+				entityType: 'Asset',
+				entityId: asset.id,
+				after: {
+					id: asset.id,
+					code: asset.code,
+					name: asset.name,
+					categoryId: asset.categoryId,
+					serialNumber: asset.serialNumber,
+					status: asset.status
+				},
+				ip: ip ?? null
+			});
 
-		return asset;
-	}, DEFAULT_TX_OPTIONS);
+			return asset;
+		}, DEFAULT_TX_OPTIONS);
+	} catch (err) {
+		rethrowIfAssetUniqueConstraintError(err);
+		throw err;
+	}
 
 	return { asset: created };
 }
@@ -585,101 +617,106 @@ export async function updateAsset(
 		input.serialNumber !== undefined ? input.serialNumber?.trim() || null : undefined;
 	const expectedVersion = input.version ?? existing.version;
 
-	const updated = await prisma.$transaction(async (tx) => {
-		if (normalizedSerialNumber) {
-			const existingSn = await tx.asset.findFirst({
+	const updated = await prisma
+		.$transaction(async (tx) => {
+			if (normalizedSerialNumber) {
+				const existingSn = await tx.asset.findFirst({
+					where: {
+						id: { not: id },
+						serialNumber: { equals: normalizedSerialNumber, mode: 'insensitive' }
+					},
+					select: { id: true, code: true }
+				});
+				if (existingSn) {
+					throw new AppError(
+						'VALIDATION_ERROR',
+						`Nomor seri "${normalizedSerialNumber}" sudah digunakan pada barang ${existingSn.code}.`,
+						{ field: 'serialNumber', existingAssetCode: existingSn.code }
+					);
+				}
+			}
+
+			// Klaim atomik optimistic locking berdasarkan id + version di dalam transaksi (#4)
+			const claimed = await tx.asset.updateMany({
 				where: {
-					id: { not: id },
-					serialNumber: { equals: normalizedSerialNumber, mode: 'insensitive' }
+					id,
+					version: expectedVersion
 				},
-				select: { id: true, code: true }
+				data: {
+					...(input.name !== undefined ? { name: input.name.trim() } : {}),
+					...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
+					...(normalizedSerialNumber !== undefined ? { serialNumber: normalizedSerialNumber } : {}),
+					...(input.homeLocationId !== undefined ? { homeLocationId: input.homeLocationId } : {}),
+					...(input.photoUrl !== undefined ? { photoUrl: input.photoUrl?.trim() || null } : {}),
+					...(input.purchasedAt !== undefined
+						? { purchasedAt: input.purchasedAt ? new Date(input.purchasedAt) : null }
+						: {}),
+					...(input.notes !== undefined ? { notes: input.notes?.trim() || null } : {}),
+					version: { increment: 1 }
+				}
 			});
-			if (existingSn) {
+
+			if (claimed.count === 0) {
 				throw new AppError(
 					'VALIDATION_ERROR',
-					`Nomor seri "${normalizedSerialNumber}" sudah digunakan pada barang ${existingSn.code}.`,
-					{ field: 'serialNumber', existingAssetCode: existingSn.code }
+					'Data barang telah berubah oleh pengguna lain. Muat ulang halaman dan coba lagi.',
+					{ expectedVersion, receivedVersion: input.version ?? existing.version },
+					409
 				);
 			}
-		}
 
-		// Klaim atomik optimistic locking berdasarkan id + version di dalam transaksi (#4)
-		const claimed = await tx.asset.updateMany({
-			where: {
-				id,
-				version: expectedVersion
-			},
-			data: {
-				...(input.name !== undefined ? { name: input.name.trim() } : {}),
-				...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
-				...(normalizedSerialNumber !== undefined ? { serialNumber: normalizedSerialNumber } : {}),
-				...(input.homeLocationId !== undefined ? { homeLocationId: input.homeLocationId } : {}),
-				...(input.photoUrl !== undefined ? { photoUrl: input.photoUrl?.trim() || null } : {}),
-				...(input.purchasedAt !== undefined
-					? { purchasedAt: input.purchasedAt ? new Date(input.purchasedAt) : null }
-					: {}),
-				...(input.notes !== undefined ? { notes: input.notes?.trim() || null } : {}),
-				version: { increment: 1 }
+			if (input.accessories !== undefined) {
+				await tx.accessoryTemplate.deleteMany({ where: { assetId: id } });
+				if (input.accessories.length > 0) {
+					await tx.accessoryTemplate.createMany({
+						data: input.accessories.map((acc) => ({
+							assetId: id,
+							name: acc.name.trim(),
+							quantity: acc.quantity ?? 1
+						}))
+					});
+				}
 			}
+
+			const asset = await tx.asset.findUniqueOrThrow({
+				where: { id },
+				include: {
+					category: true,
+					homeLocation: true,
+					accessories: true
+				}
+			});
+
+			await writeAuditLog(tx, {
+				actorId: adminActor.id,
+				action: 'ASSET_UPDATED',
+				entityType: 'Asset',
+				entityId: asset.id,
+				before: {
+					name: existing.name,
+					categoryId: existing.categoryId,
+					serialNumber: existing.serialNumber,
+					homeLocationId: existing.homeLocationId,
+					notes: existing.notes,
+					version: existing.version
+				},
+				after: {
+					name: asset.name,
+					categoryId: asset.categoryId,
+					serialNumber: asset.serialNumber,
+					homeLocationId: asset.homeLocationId,
+					notes: asset.notes,
+					version: asset.version
+				},
+				ip: ip ?? null
+			});
+
+			return asset;
+		}, DEFAULT_TX_OPTIONS)
+		.catch((err) => {
+			rethrowIfAssetUniqueConstraintError(err);
+			throw err;
 		});
-
-		if (claimed.count === 0) {
-			throw new AppError(
-				'VALIDATION_ERROR',
-				'Data barang telah berubah oleh pengguna lain. Muat ulang halaman dan coba lagi.',
-				{ expectedVersion, receivedVersion: input.version ?? existing.version },
-				409
-			);
-		}
-
-		if (input.accessories !== undefined) {
-			await tx.accessoryTemplate.deleteMany({ where: { assetId: id } });
-			if (input.accessories.length > 0) {
-				await tx.accessoryTemplate.createMany({
-					data: input.accessories.map((acc) => ({
-						assetId: id,
-						name: acc.name.trim(),
-						quantity: acc.quantity ?? 1
-					}))
-				});
-			}
-		}
-
-		const asset = await tx.asset.findUniqueOrThrow({
-			where: { id },
-			include: {
-				category: true,
-				homeLocation: true,
-				accessories: true
-			}
-		});
-
-		await writeAuditLog(tx, {
-			actorId: adminActor.id,
-			action: 'ASSET_UPDATED',
-			entityType: 'Asset',
-			entityId: asset.id,
-			before: {
-				name: existing.name,
-				categoryId: existing.categoryId,
-				serialNumber: existing.serialNumber,
-				homeLocationId: existing.homeLocationId,
-				notes: existing.notes,
-				version: existing.version
-			},
-			after: {
-				name: asset.name,
-				categoryId: asset.categoryId,
-				serialNumber: asset.serialNumber,
-				homeLocationId: asset.homeLocationId,
-				notes: asset.notes,
-				version: asset.version
-			},
-			ip: ip ?? null
-		});
-
-		return asset;
-	}, DEFAULT_TX_OPTIONS);
 
 	return { asset: updated };
 }
@@ -719,175 +756,180 @@ export async function changeAssetSpecialStatus(
 	const trimmedNote = input.note.trim();
 	const now = new Date();
 
-	const updated = await prisma.$transaction(async (tx) => {
-		// Bila barang sedang BORROWED, ambil kunci L3 (loanId ASC) SEBELUM menyentuh L5 (Asset) agar bebas deadlock dengan returnLoanItem / handover
-		if (existing.status === 'BORROWED') {
-			const openItems = await tx.loanItem.findMany({
-				where: { assetId: id, returnedAt: null },
-				select: { loanId: true }
-			});
-			const distinctLoanIds = Array.from(new Set(openItems.map((i) => i.loanId))).sort((a, b) =>
-				a < b ? -1 : a > b ? 1 : 0
-			);
-			for (const activeLoanId of distinctLoanIds) {
-				await lockLoan(tx, activeLoanId);
+	const updated = await prisma
+		.$transaction(async (tx) => {
+			// Bila barang sedang BORROWED, ambil kunci L3 (loanId ASC) SEBELUM menyentuh L5 (Asset) agar bebas deadlock dengan returnLoanItem / handover
+			if (existing.status === 'BORROWED') {
+				const openItems = await tx.loanItem.findMany({
+					where: { assetId: id, returnedAt: null },
+					select: { loanId: true }
+				});
+				const distinctLoanIds = Array.from(new Set(openItems.map((i) => i.loanId))).sort((a, b) =>
+					a < b ? -1 : a > b ? 1 : 0
+				);
+				for (const activeLoanId of distinctLoanIds) {
+					await lockLoan(tx, activeLoanId);
+				}
 			}
-		}
 
-		// Klaim atomik status + version untuk mencegah balapan transisi status khusus (L5)
-		trackAssetRowLockInTest(tx, id);
-		const claimed = await tx.asset.updateMany({
-			where: {
-				id,
-				status: existing.status,
-				version: existing.version
-			},
-			data: {
-				status: input.status,
-				version: { increment: 1 }
-			}
-		});
-
-		if (claimed.count === 0) {
-			throw new AppError(
-				'INVALID_STATUS_TRANSITION',
-				'Status atau versi barang telah berubah oleh proses lain. Muat ulang halaman dan coba lagi.',
-				{
-					assetId: id,
-					expectedStatus: existing.status,
-					expectedVersion: existing.version
-				},
-				409
-			);
-		}
-
-		const asset = await tx.asset.findUniqueOrThrow({ where: { id } });
-
-		let closedLoanItemId: string | null = null;
-		let completedLoanId: string | null = null;
-
-		// Bila barang BORROWED dinyatakan LOST oleh Admin, tutup LoanItem aktif dalam transaksi yang sama:
-		// - returnedAt diisi waktu penetapan LOST agar partial unique index one_active_loan_per_asset dilepas
-		// - returnCondition dibiarkan null (barang tidak dikembalikan fisik dalam kondisi NORMAL/DAMAGED)
-		// - damageNote mencatat alasan penetapan LOST oleh Admin
-		// - Loan induk diselesaikan (COMPLETED) bila tidak ada lagi LoanItem lain yang masih keluar
-		if (existing.status === 'BORROWED' && input.status === 'LOST') {
-			const activeLoanItems = await tx.loanItem.findMany({
+			// Klaim atomik status + version untuk mencegah balapan transisi status khusus (L5)
+			trackAssetRowLockInTest(tx, id);
+			const claimed = await tx.asset.updateMany({
 				where: {
-					assetId: id,
-					returnedAt: null
+					id,
+					status: existing.status,
+					version: existing.version
+				},
+				data: {
+					status: input.status,
+					version: { increment: 1 }
 				}
 			});
 
-			for (const activeItem of activeLoanItems) {
-				const lostNote = `[Dinyatakan HILANG oleh Admin] ${trimmedNote}`;
-				const nextDamageNote = activeItem.damageNote
-					? `${activeItem.damageNote} | ${lostNote}`
-					: lostNote;
-
-				const itemClaim = await tx.loanItem.updateMany({
-					where: {
-						id: activeItem.id,
-						returnedAt: null
+			if (claimed.count === 0) {
+				throw new AppError(
+					'INVALID_STATUS_TRANSITION',
+					'Status atau versi barang telah berubah oleh proses lain. Muat ulang halaman dan coba lagi.',
+					{
+						assetId: id,
+						expectedStatus: existing.status,
+						expectedVersion: existing.version
 					},
-					data: {
-						returnedAt: now,
-						returnCondition: null,
-						damageNote: nextDamageNote
+					409
+				);
+			}
+
+			const asset = await tx.asset.findUniqueOrThrow({ where: { id } });
+
+			let closedLoanItemId: string | null = null;
+			let completedLoanId: string | null = null;
+
+			// Bila barang BORROWED dinyatakan LOST oleh Admin, tutup LoanItem aktif dalam transaksi yang sama:
+			// - returnedAt diisi waktu penetapan LOST agar partial unique index one_active_loan_per_asset dilepas
+			// - returnCondition dibiarkan null (barang tidak dikembalikan fisik dalam kondisi NORMAL/DAMAGED)
+			// - damageNote mencatat alasan penetapan LOST oleh Admin
+			// - Loan induk diselesaikan (COMPLETED) bila tidak ada lagi LoanItem lain yang masih keluar
+			if (existing.status === 'BORROWED' && input.status === 'LOST') {
+				const activeLoanItems = await tx.loanItem.findMany({
+					where: {
+						assetId: id,
+						returnedAt: null
 					}
 				});
 
-				if (itemClaim.count > 0) {
-					closedLoanItemId = activeItem.id;
+				for (const activeItem of activeLoanItems) {
+					const lostNote = `[Dinyatakan HILANG oleh Admin] ${trimmedNote}`;
+					const nextDamageNote = activeItem.damageNote
+						? `${activeItem.damageNote} | ${lostNote}`
+						: lostNote;
 
-					await writeAuditLog(tx, {
-						actorId: adminActor.id,
-						action: 'LOAN_ITEM_CLOSED_AS_LOST',
-						entityType: 'LoanItem',
-						entityId: activeItem.id,
-						before: {
-							returnedAt: null,
-							returnCondition: activeItem.returnCondition,
-							damageNote: activeItem.damageNote
-						},
-						after: {
-							returnedAt: now.toISOString(),
-							returnCondition: null,
-							damageNote: nextDamageNote,
-							assetId: id,
-							loanId: activeItem.loanId
-						},
-						ip: ip ?? null
-					});
-
-					const remainingOpenItems = await tx.loanItem.count({
+					const itemClaim = await tx.loanItem.updateMany({
 						where: {
-							loanId: activeItem.loanId,
+							id: activeItem.id,
 							returnedAt: null
+						},
+						data: {
+							returnedAt: now,
+							returnCondition: null,
+							damageNote: nextDamageNote
 						}
 					});
 
-					if (remainingOpenItems === 0) {
-						const loanClaim = await tx.loan.updateMany({
-							where: {
-								id: activeItem.loanId,
-								status: 'ACTIVE'
+					if (itemClaim.count > 0) {
+						closedLoanItemId = activeItem.id;
+
+						await writeAuditLog(tx, {
+							actorId: adminActor.id,
+							action: 'LOAN_ITEM_CLOSED_AS_LOST',
+							entityType: 'LoanItem',
+							entityId: activeItem.id,
+							before: {
+								returnedAt: null,
+								returnCondition: activeItem.returnCondition,
+								damageNote: activeItem.damageNote
 							},
-							data: {
-								status: 'COMPLETED',
-								completedAt: now
+							after: {
+								returnedAt: now.toISOString(),
+								returnCondition: null,
+								damageNote: nextDamageNote,
+								assetId: id,
+								loanId: activeItem.loanId
+							},
+							ip: ip ?? null
+						});
+
+						const remainingOpenItems = await tx.loanItem.count({
+							where: {
+								loanId: activeItem.loanId,
+								returnedAt: null
 							}
 						});
 
-						if (loanClaim.count > 0) {
-							completedLoanId = activeItem.loanId;
-
-							await writeAuditLog(tx, {
-								actorId: adminActor.id,
-								action: 'LOAN_COMPLETED',
-								entityType: 'Loan',
-								entityId: activeItem.loanId,
-								before: { status: 'ACTIVE', completedAt: null },
-								after: {
-									status: 'COMPLETED',
-									completedAt: now.toISOString(),
-									reason: 'COMPLETED_ON_ASSET_DECLARED_LOST',
-									closedLoanItemId: activeItem.id,
-									assetId: id
+						if (remainingOpenItems === 0) {
+							const loanClaim = await tx.loan.updateMany({
+								where: {
+									id: activeItem.loanId,
+									status: 'ACTIVE'
 								},
-								ip: ip ?? null
+								data: {
+									status: 'COMPLETED',
+									completedAt: now
+								}
 							});
 
-							await supersedePendingHandoversForLoan(tx, {
-								loanId: activeItem.loanId,
-								actorId: adminActor.id,
-								reason: 'LOAN_COMPLETED_ON_ASSET_DECLARED_LOST',
-								ip: ip ?? null
-							});
+							if (loanClaim.count > 0) {
+								completedLoanId = activeItem.loanId;
+
+								await writeAuditLog(tx, {
+									actorId: adminActor.id,
+									action: 'LOAN_COMPLETED',
+									entityType: 'Loan',
+									entityId: activeItem.loanId,
+									before: { status: 'ACTIVE', completedAt: null },
+									after: {
+										status: 'COMPLETED',
+										completedAt: now.toISOString(),
+										reason: 'COMPLETED_ON_ASSET_DECLARED_LOST',
+										closedLoanItemId: activeItem.id,
+										assetId: id
+									},
+									ip: ip ?? null
+								});
+
+								await supersedePendingHandoversForLoan(tx, {
+									loanId: activeItem.loanId,
+									actorId: adminActor.id,
+									reason: 'LOAN_COMPLETED_ON_ASSET_DECLARED_LOST',
+									ip: ip ?? null
+								});
+							}
 						}
 					}
 				}
 			}
-		}
 
-		await writeAuditLog(tx, {
-			actorId: adminActor.id,
-			action: 'ASSET_STATUS_CHANGED',
-			entityType: 'Asset',
-			entityId: asset.id,
-			before: { status: existing.status, version: existing.version },
-			after: {
-				status: asset.status,
-				version: asset.version,
-				note: trimmedNote,
-				...(closedLoanItemId ? { closedLoanItemId } : {}),
-				...(completedLoanId ? { completedLoanId } : {})
-			},
-			ip: ip ?? null
+			await writeAuditLog(tx, {
+				actorId: adminActor.id,
+				action: 'ASSET_STATUS_CHANGED',
+				entityType: 'Asset',
+				entityId: asset.id,
+				before: { status: existing.status, version: existing.version },
+				after: {
+					status: asset.status,
+					version: asset.version,
+					note: trimmedNote,
+					...(closedLoanItemId ? { closedLoanItemId } : {}),
+					...(completedLoanId ? { completedLoanId } : {})
+				},
+				ip: ip ?? null
+			});
+
+			return asset;
+		}, DEFAULT_TX_OPTIONS)
+		.catch((err) => {
+			rethrowIfAssetUniqueConstraintError(err);
+			throw err;
 		});
-
-		return asset;
-	}, DEFAULT_TX_OPTIONS);
 
 	return { asset: updated };
 }
@@ -1191,74 +1233,79 @@ export async function importAssetsFromCsv(
 	} as const;
 	const IMPORT_BATCH_CHUNK_SIZE = 100;
 
-	const createdAssets = await prisma.$transaction(async (tx) => {
-		const allocatedCodes = await generateNextAssetCodesBatch(tx, validRows.length);
-		const categoryMapById = new Map(categories.map((c) => [c.id, c]));
-		const nowMs = Date.now();
+	const createdAssets = await prisma
+		.$transaction(async (tx) => {
+			const allocatedCodes = await generateNextAssetCodesBatch(tx, validRows.length);
+			const categoryMapById = new Map(categories.map((c) => [c.id, c]));
+			const nowMs = Date.now();
 
-		const preparedAssets = validRows.map((row, idx) => {
-			const cat = categoryMapById.get(row.categoryId!);
-			const nextMaintenanceAt = cat?.maintenanceIntervalDays
-				? new Date(nowMs + cat.maintenanceIntervalDays * 86400_000)
-				: null;
+			const preparedAssets = validRows.map((row, idx) => {
+				const cat = categoryMapById.get(row.categoryId!);
+				const nextMaintenanceAt = cat?.maintenanceIntervalDays
+					? new Date(nowMs + cat.maintenanceIntervalDays * 86400_000)
+					: null;
 
-			return {
-				rowNumber: row.rowNumber,
-				data: {
-					id: randomUUID(),
-					code: allocatedCodes[idx],
-					qrToken: generateRandomQrToken(),
-					name: row.name,
-					categoryId: row.categoryId!,
-					serialNumber: row.serialNumber,
-					status: 'AVAILABLE' as const,
-					homeLocationId: row.homeLocationId,
-					purchasedAt: row.purchasedAt ? new Date(row.purchasedAt) : null,
-					notes: row.notes,
-					nextMaintenanceAt
-				}
-			};
-		});
-
-		for (let offset = 0; offset < preparedAssets.length; offset += IMPORT_BATCH_CHUNK_SIZE) {
-			const chunk = preparedAssets.slice(offset, offset + IMPORT_BATCH_CHUNK_SIZE);
-			await tx.asset.createMany({
-				data: chunk.map((entry) => entry.data)
+				return {
+					rowNumber: row.rowNumber,
+					data: {
+						id: randomUUID(),
+						code: allocatedCodes[idx],
+						qrToken: generateRandomQrToken(),
+						name: row.name,
+						categoryId: row.categoryId!,
+						serialNumber: row.serialNumber,
+						status: 'AVAILABLE' as const,
+						homeLocationId: row.homeLocationId,
+						purchasedAt: row.purchasedAt ? new Date(row.purchasedAt) : null,
+						notes: row.notes,
+						nextMaintenanceAt
+					}
+				};
 			});
 
-			await tx.auditLog.createMany({
-				data: chunk.map((entry) => ({
-					actorId: adminActor.id,
-					action: 'ASSET_CREATED_VIA_IMPORT',
-					entityType: 'Asset',
-					entityId: entry.data.id,
-					after: {
-						code: entry.data.code,
-						name: entry.data.name,
-						serialNumber: entry.data.serialNumber,
-						rowNumber: entry.rowNumber
-					},
-					ip: ip ?? null
-				}))
+			for (let offset = 0; offset < preparedAssets.length; offset += IMPORT_BATCH_CHUNK_SIZE) {
+				const chunk = preparedAssets.slice(offset, offset + IMPORT_BATCH_CHUNK_SIZE);
+				await tx.asset.createMany({
+					data: chunk.map((entry) => entry.data)
+				});
+
+				await tx.auditLog.createMany({
+					data: chunk.map((entry) => ({
+						actorId: adminActor.id,
+						action: 'ASSET_CREATED_VIA_IMPORT',
+						entityType: 'Asset',
+						entityId: entry.data.id,
+						after: {
+							code: entry.data.code,
+							name: entry.data.name,
+							serialNumber: entry.data.serialNumber,
+							rowNumber: entry.rowNumber
+						},
+						ip: ip ?? null
+					}))
+				});
+			}
+
+			await writeAuditLog(tx, {
+				actorId: adminActor.id,
+				action: 'ASSET_CSV_IMPORTED',
+				entityType: 'AssetImport',
+				entityId: `import-${nowMs}`,
+				after: {
+					totalRows: previewRows.length,
+					createdCount: preparedAssets.length,
+					skippedDuplicateCount: skippedRows.length,
+					failedCount: errors.length
+				},
+				ip: ip ?? null
 			});
-		}
 
-		await writeAuditLog(tx, {
-			actorId: adminActor.id,
-			action: 'ASSET_CSV_IMPORTED',
-			entityType: 'AssetImport',
-			entityId: `import-${nowMs}`,
-			after: {
-				totalRows: previewRows.length,
-				createdCount: preparedAssets.length,
-				skippedDuplicateCount: skippedRows.length,
-				failedCount: errors.length
-			},
-			ip: ip ?? null
+			return preparedAssets.map((entry) => entry.data);
+		}, CSV_IMPORT_TX_OPTIONS)
+		.catch((err) => {
+			rethrowIfAssetUniqueConstraintError(err);
+			throw err;
 		});
-
-		return preparedAssets.map((entry) => entry.data);
-	}, CSV_IMPORT_TX_OPTIONS);
 
 	return {
 		mode: 'commit' as const,

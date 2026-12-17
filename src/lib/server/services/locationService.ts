@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
@@ -51,30 +52,37 @@ export async function createLocation(
 		throw new AppError('VALIDATION_ERROR', 'Nama lokasi sudah digunakan.', { field: 'name' });
 	}
 
-	const created = await prisma.$transaction(async (tx) => {
-		const location = await tx.location.create({
-			data: {
-				name: input.name.trim(),
-				latitude: input.latitude ?? null,
-				longitude: input.longitude ?? null,
-				radiusM: input.radiusM ?? 100,
-				isActive: input.isActive ?? true
-			}
+	try {
+		const created = await prisma.$transaction(async (tx) => {
+			const location = await tx.location.create({
+				data: {
+					name: input.name.trim(),
+					latitude: input.latitude ?? null,
+					longitude: input.longitude ?? null,
+					radiusM: input.radiusM ?? 100,
+					isActive: input.isActive ?? true
+				}
+			});
+
+			await writeAuditLog(tx, {
+				actorId: adminActor.id,
+				action: 'LOCATION_CREATED',
+				entityType: 'Location',
+				entityId: location.id,
+				after: location,
+				ip: ip ?? null
+			});
+
+			return location;
 		});
 
-		await writeAuditLog(tx, {
-			actorId: adminActor.id,
-			action: 'LOCATION_CREATED',
-			entityType: 'Location',
-			entityId: location.id,
-			after: location,
-			ip: ip ?? null
-		});
-
-		return location;
-	});
-
-	return { location: created };
+		return { location: created };
+	} catch (err) {
+		if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+			throw new AppError('VALIDATION_ERROR', 'Nama lokasi sudah digunakan.', { field: 'name' });
+		}
+		throw err;
+	}
 }
 
 export async function updateLocation(
@@ -103,44 +111,51 @@ export async function updateLocation(
 		}
 	}
 
-	const updated = await prisma.$transaction(async (tx) => {
-		const location = await tx.location.update({
-			where: { id },
-			data: {
-				...(input.name !== undefined ? { name: input.name.trim() } : {}),
-				...(input.latitude !== undefined ? { latitude: input.latitude } : {}),
-				...(input.longitude !== undefined ? { longitude: input.longitude } : {}),
-				...(input.radiusM !== undefined ? { radiusM: input.radiusM } : {}),
-				...(input.isActive !== undefined ? { isActive: input.isActive } : {})
-			}
+	try {
+		const updated = await prisma.$transaction(async (tx) => {
+			const location = await tx.location.update({
+				where: { id },
+				data: {
+					...(input.name !== undefined ? { name: input.name.trim() } : {}),
+					...(input.latitude !== undefined ? { latitude: input.latitude } : {}),
+					...(input.longitude !== undefined ? { longitude: input.longitude } : {}),
+					...(input.radiusM !== undefined ? { radiusM: input.radiusM } : {}),
+					...(input.isActive !== undefined ? { isActive: input.isActive } : {})
+				}
+			});
+
+			await writeAuditLog(tx, {
+				actorId: adminActor.id,
+				action: 'LOCATION_UPDATED',
+				entityType: 'Location',
+				entityId: location.id,
+				before: {
+					name: existing.name,
+					latitude: existing.latitude,
+					longitude: existing.longitude,
+					radiusM: existing.radiusM,
+					isActive: existing.isActive
+				},
+				after: {
+					name: location.name,
+					latitude: location.latitude,
+					longitude: location.longitude,
+					radiusM: location.radiusM,
+					isActive: location.isActive
+				},
+				ip: ip ?? null
+			});
+
+			return location;
 		});
 
-		await writeAuditLog(tx, {
-			actorId: adminActor.id,
-			action: 'LOCATION_UPDATED',
-			entityType: 'Location',
-			entityId: location.id,
-			before: {
-				name: existing.name,
-				latitude: existing.latitude,
-				longitude: existing.longitude,
-				radiusM: existing.radiusM,
-				isActive: existing.isActive
-			},
-			after: {
-				name: location.name,
-				latitude: location.latitude,
-				longitude: location.longitude,
-				radiusM: location.radiusM,
-				isActive: location.isActive
-			},
-			ip: ip ?? null
-		});
-
-		return location;
-	});
-
-	return { location: updated };
+		return { location: updated };
+	} catch (err) {
+		if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+			throw new AppError('VALIDATION_ERROR', 'Nama lokasi sudah digunakan.', { field: 'name' });
+		}
+		throw err;
+	}
 }
 
 export async function issueOrRotateLocationQuickQr(

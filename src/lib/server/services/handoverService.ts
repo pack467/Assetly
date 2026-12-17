@@ -705,6 +705,7 @@ export async function listHandovers(
 	params: {
 		loanId?: string;
 		unconfirmedOnly?: boolean;
+		participantSearch?: string;
 		page?: number;
 		pageSize?: number;
 	} = {}
@@ -739,6 +740,22 @@ export async function listHandovers(
 
 	const where: Prisma.HandoverWhereInput = andFilters.length > 0 ? { AND: andFilters } : {};
 
+	const trimmedParticipantSearch = params.participantSearch?.trim() || '';
+	const participantWhere: Prisma.UserWhereInput = {
+		isActive: true,
+		id: { not: actor.id },
+		...(trimmedParticipantSearch
+			? {
+					OR: [
+						{ name: { contains: trimmedParticipantSearch, mode: 'insensitive' } },
+						...(actor.role === 'BORROWER'
+							? []
+							: [{ email: { contains: trimmedParticipantSearch, mode: 'insensitive' } }])
+					]
+				}
+			: {})
+	};
+
 	const [total, rows, rawParticipants] = await Promise.all([
 		prisma.handover.count({ where }),
 		prisma.handover.findMany({
@@ -748,12 +765,9 @@ export async function listHandovers(
 			take: pageSize,
 			include: HANDOVER_INCLUDE
 		}),
-		// #8: Batasi kandidat penerima serah terima (maks 100, selain diri sendiri) dan jangan sertakan email semua akun untuk BORROWER
+		// #8 & S-10: Batasi kandidat penerima serah terima (maks 100 per pencarian, selain diri sendiri) dan jangan sertakan/buka pencarian email untuk BORROWER
 		prisma.user.findMany({
-			where: {
-				isActive: true,
-				id: { not: actor.id }
-			},
+			where: participantWhere,
 			orderBy: { name: 'asc' },
 			take: 100,
 			select: {

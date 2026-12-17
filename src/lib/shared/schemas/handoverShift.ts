@@ -43,7 +43,8 @@ export const listHandoversQuerySchema = z.object({
 	page: z.coerce.number().int().min(1).default(1),
 	pageSize: z.coerce.number().int().min(1).max(100).default(20),
 	loanId: z.string().uuid('ID peminjaman tidak valid.').optional(),
-	unconfirmedOnly: z.enum(['true', 'false']).optional()
+	unconfirmedOnly: z.enum(['true', 'false']).optional(),
+	participantSearch: z.string().trim().max(120).optional()
 });
 
 export const listShiftsQuerySchema = z.object({

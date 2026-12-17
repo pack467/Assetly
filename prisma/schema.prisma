@@ -279,10 +279,11 @@ model AccessoryTemplate {
 // ---------------------------------------------------------------------
 
 model Evidence {
-  id               String          @id @default(uuid())
-  purpose          EvidencePurpose
-  imageKey         String          // kunci di storage privat, tampilkan lewat signed URL
-  userId           String?         // null bila foto diunggah tamu via QR Lapor Cepat (2A-2)
+  id                String          @id @default(uuid())
+  purpose           EvidencePurpose
+  imageKey          String          // kunci di storage privat, tampilkan lewat signed URL
+  userId            String?         // null bila foto diunggah tamu via QR Lapor Cepat (2A-2)
+  clientEvidenceKey String?         @unique // kunci idempotensi unggah foto dari perangkat terhadap retry sinyal putus (R-06)
 
   // Waktu: simpan dua-duanya, selisihnya jadi sinyal risiko
   takenAtDevice    DateTime

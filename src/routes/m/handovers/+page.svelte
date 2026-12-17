@@ -106,6 +106,10 @@
 	let showCreateForm = $state(false);
 	let selectedLoanId = $state('');
 	let selectedReceiverId = $state('');
+	let participantSearchQuery = $state('');
+	let searchingParticipants = $state(false);
+	let participantSearchTimer: ReturnType<typeof setTimeout> | null = null;
+	let cachedInitialParticipants = $state<Participant[]>([]);
 	let selectedLocationId = $state('');
 	let submitting = $state(false);
 
@@ -195,6 +199,7 @@
 				participants = (hoData.participants ?? []).filter(
 					(p: Participant) => p.id !== currentUserId
 				);
+				cachedInitialParticipants = participants;
 				if (!selectedReceiverId && participants.length > 0) {
 					selectedReceiverId = participants[0].id;
 				}
@@ -240,6 +245,7 @@
 					currentUserName = parsed.currentUserName ?? 'Pengguna';
 					handovers = parsed.handovers ?? [];
 					participants = parsed.participants ?? [];
+					cachedInitialParticipants = participants;
 					activeLoans = parsed.activeLoans ?? [];
 					locations = parsed.locations ?? [];
 					if (!selectedReceiverId && participants.length > 0) {
@@ -443,12 +449,68 @@
 		}
 	}
 
+	async function searchParticipantsRemotely(rawQuery: string) {
+		const keyword = rawQuery.trim();
+		if (!keyword) {
+			participants = cachedInitialParticipants;
+			if (participants.length > 0 && !participants.some((p) => p.id === selectedReceiverId)) {
+				selectedReceiverId = participants[0].id;
+			}
+			return;
+		}
+
+		searchingParticipants = true;
+		try {
+			const res = await mobileApi.get(
+				`/api/v1/handovers?pageSize=1&participantSearch=${encodeURIComponent(keyword)}`
+			);
+			if (res.ok) {
+				const data = await res.json();
+				const fetched = ((data.participants ?? []) as Participant[]).filter(
+					(p) => p.id !== currentUserId
+				);
+				participants = fetched;
+				if (fetched.length > 0 && !fetched.some((p) => p.id === selectedReceiverId)) {
+					selectedReceiverId = fetched[0].id;
+				}
+				return;
+			}
+		} catch {
+			// Fallback offline: saring dari cache lokal
+			const lower = keyword.toLowerCase();
+			const filtered = cachedInitialParticipants.filter(
+				(p) =>
+					p.name.toLowerCase().includes(lower) ||
+					(p.email ? p.email.toLowerCase().includes(lower) : false)
+			);
+			participants = filtered;
+			if (filtered.length > 0 && !filtered.some((p) => p.id === selectedReceiverId)) {
+				selectedReceiverId = filtered[0].id;
+			}
+		} finally {
+			searchingParticipants = false;
+		}
+	}
+
+	function handleParticipantSearchInput() {
+		if (participantSearchTimer) {
+			clearTimeout(participantSearchTimer);
+		}
+		participantSearchTimer = setTimeout(() => {
+			searchParticipantsRemotely(participantSearchQuery).catch(() => {});
+		}, 250);
+	}
+
 	onMount(() => {
 		acquireGpsOnce();
 		loadData();
 	});
 
 	onDestroy(() => {
+		if (participantSearchTimer) {
+			clearTimeout(participantSearchTimer);
+			participantSearchTimer = null;
+		}
 		stopCamera();
 	});
 </script>
@@ -546,23 +608,38 @@
 				</select>
 			</div>
 
-			<div>
+			<div class="space-y-1.5">
 				<label for="ho-rec" class="block text-sm font-bold text-slate-800">
 					Pihak Penerima (Wajib Berbeda dari Pemberi - BR-20)
 				</label>
+				<input
+					type="search"
+					bind:value={participantSearchQuery}
+					oninput={handleParticipantSearchInput}
+					placeholder="Cari nama penerima..."
+					aria-label="Cari pihak penerima"
+					class="w-full rounded-xl border border-slate-300 bg-slate-50 px-4 py-2.5 text-sm focus:border-slate-900 focus:bg-white focus:outline-none"
+				/>
+				{#if searchingParticipants}
+					<div class="text-[11px] text-slate-500">Mencari kandidat penerima...</div>
+				{/if}
 				<select
 					id="ho-rec"
 					required
 					bind:value={selectedReceiverId}
-					class="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
+					class="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm"
 				>
-					{#each participants as p (p.id)}
-						<option value={p.id}>
-							{p.name} ({RoleLabels[p.role as keyof typeof RoleLabels] ?? p.role}{p.email
-								? ` · ${p.email}`
-								: ''})
-						</option>
-					{/each}
+					{#if participants.length === 0}
+						<option value="">-- Tidak ada penerima yang cocok --</option>
+					{:else}
+						{#each participants as p (p.id)}
+							<option value={p.id}>
+								{p.name} ({RoleLabels[p.role as keyof typeof RoleLabels] ?? p.role}{p.email
+									? ` · ${p.email}`
+									: ''})
+							</option>
+						{/each}
+					{/if}
 				</select>
 			</div>
 
