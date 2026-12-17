@@ -174,6 +174,7 @@ model Vendor {
 }
 
 model User {
+  updatedAssetSecrets AssetSecret[]
   departmentId String?
   department Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
   @@index([departmentId])
@@ -261,6 +262,7 @@ model Category {
 // ---------------------------------------------------------------------
 
 model Asset {
+  secrets AssetSecret[]
   departmentId      String?
   department        Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
   supplierId        String?
@@ -764,4 +766,31 @@ model ScheduledJobRun {
   errorText  String?
 
   @@index([jobName, startedAt])
+}
+
+enum AssetSecretKind {
+  BITLOCKER_RECOVERY_KEY
+  BIOS_UEFI_PASSWORD
+  LOCAL_ADMIN
+}
+
+model AssetSecret {
+  id          String          @id @default(uuid())
+  assetId     String
+  kind        AssetSecretKind
+  ciphertext  Bytes
+  iv          Bytes
+  authTag     Bytes
+  keyVersion  Int
+  revision    Int             @default(1)
+  updatedById String
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  asset     Asset @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  updatedBy User  @relation(fields: [updatedById], references: [id], onDelete: Restrict)
+
+  @@unique([assetId, kind])
+  @@unique([keyVersion, iv])
+  @@index([updatedById])
 }
