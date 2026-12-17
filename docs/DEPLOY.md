@@ -20,6 +20,14 @@ Volume persisten yang menjaga data tetap aman saat kontainer dibuat ulang (`--fo
 - `evidence_data`: Menyimpan berkas foto bukti privat (`/app/.storage/evidence`).
 - `caddy_data` & `caddy_config`: Menyimpan sertifikat TLS dan state Caddy.
 
+### 2.1 Batasan Single-Instance (`replicas: 1`) & Kontainer Non-Root (`USER node`)
+
+1. **Wajib Single-Instance (`replicas: 1`, `R-15`):** Layanan `app` menyimpan _state_ pembatas percobaan login & QR Lapor Cepat (`src/lib/server/auth/rateLimit.ts`), _grace cache_ 10 detik rotasi cookie refresh paralel (`src/lib/server/auth/service.ts`), serta penjadwal job latar belakang (`JOBS_ENABLED=true`) di memori proses Node.js. Oleh karena itu, jalankan `app` sebagai **satu instance tunggal (`replicas: 1`)**. Bila kelak hendak diskalakan horizontal (`>1` replika), _rate limiter_ dan _refresh grace cache_ wajib dipindahkan ke penyimpanan bersama (Redis/PostgreSQL) serta `JOBS_ENABLED=true` hanya boleh aktif pada satu instance.
+2. **Proses Non-Root & Kepemilikan Volume (`R-12`):** Stage `runner` pada `Dockerfile` memangkas `devDependencies` (`npm prune --omit=dev` dengan tetap mempertahankan CLI `prisma` untuk `prisma migrate deploy`) dan berjalan sebagai pengguna non-root **`USER node`**. Bila Anda melakukan _upgrade_ dari instalasi lama yang sebelumnya membuat volume `evidence_data` sebagai `root`, sesuaikan kepemilikan folder volume satu kali sebelum menyalakan kontainer baru:
+   ```bash
+   docker compose run --rm -u root --no-deps app chown -R node:node /app/.storage
+   ```
+
 ## 3. Langkah Deploy Awal
 
 1. Salin repositori ke server dan buat berkas `.env` dari `.env.example` (berkas `.env` dikecualikan oleh `.gitignore` dan `.dockerignore` sehingga tidak pernah masuk ke repo maupun ke dalam image Docker):
@@ -166,7 +174,7 @@ Verifikasi otomatis end-to-end (termasuk pembuktian bahwa _partial unique index_
 
 ### Mengapa HTTPS Wajib untuk Akses Selain `http://localhost`?
 
-1. **Cookie Web Admin (`Secure: true`):** Pada container produksi (`NODE_ENV=production`), cookie sesi `itam_access` dan `itam_refresh` selalu dikirim dengan atribut `Secure`. Browser mengizinkan cookie `Secure` pada `http://localhost` (di mesin yang sama), tetapi **menolak menyimpan cookie `Secure` pada `http://<IP-LAN>`** (mis. `http://192.168.1.50/admin`), sehingga login web admin dari perangkat lain di LAN tidak akan bertahan tanpa HTTPS.
+1. **Cookie Web Admin (`Secure: true`):** Pada container produksi (`NODE_ENV=production`), cookie sesi `itam_access_token` dan `itam_refresh_token` selalu dikirim dengan atribut `Secure`. Browser mengizinkan cookie `Secure` pada `http://localhost` (di mesin yang sama), tetapi **menolak menyimpan cookie `Secure` pada `http://<IP-LAN>`** (mis. `http://192.168.1.50/admin`), sehingga login web admin dari perangkat lain di LAN tidak akan bertahan tanpa HTTPS.
 2. **Keamanan APK Android & Kamera/GPS Browser:** Android 9+ secara bawaan menolak trafik HTTP biasa (_cleartext traffic_) dari dalam APK, dan WebView Capacitor berjalan di origin `https://localhost` (sehingga memanggil `http://<IP-LAN>` dari WebView HTTPS akan diblokir sebagai _Mixed Content_).
 
 Berikut adalah **3 opsi penyediaan HTTPS** untuk server di jaringan lokal (mis. satu mini PC rumahan):

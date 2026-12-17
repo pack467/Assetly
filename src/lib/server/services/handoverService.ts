@@ -747,10 +747,10 @@ export async function listHandovers(
 		...(trimmedParticipantSearch
 			? {
 					OR: [
-						{ name: { contains: trimmedParticipantSearch, mode: 'insensitive' } },
+						{ name: { contains: trimmedParticipantSearch, mode: 'insensitive' as const } },
 						...(actor.role === 'BORROWER'
 							? []
-							: [{ email: { contains: trimmedParticipantSearch, mode: 'insensitive' } }])
+							: [{ email: { contains: trimmedParticipantSearch, mode: 'insensitive' as const } }])
 					]
 				}
 			: {})

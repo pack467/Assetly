@@ -542,10 +542,15 @@ describe('Audit Sisa Temuan SEDANG (S-02, S-06, S-07, S-09, S-10) & RENDAH (R-01
 
 			// 3. Balapan paralel createLocation -> 1 sukses, 1 VALIDATION_ERROR field=name
 			const locResults = await Promise.allSettled([
-				createLocation(adminActor, { name: `Gedung Balap ${suffix}`, radiusM: 100 }),
+				createLocation(adminActor, {
+					name: `Gedung Balap ${suffix}`,
+					radiusM: 100,
+					isActive: true
+				}),
 				createLocation(adminActor, {
 					name: `GEDUNG BALAP ${suffix.toUpperCase()}`,
-					radiusM: 100
+					radiusM: 100,
+					isActive: true
 				})
 			]);
 			const locOk = locResults.filter((r) => r.status === 'fulfilled');
@@ -774,6 +779,7 @@ describe('Audit Sisa Temuan SEDANG (S-02, S-06, S-07, S-09, S-10) & RENDAH (R-01
 					captureSource: 'CAMERA',
 					takenAtDevice: new Date().toISOString(),
 					gpsAvailable: false,
+					isMockLocation: false,
 					locationId: loc.id,
 					mimeType: 'image/jpeg'
 				},
@@ -823,6 +829,7 @@ describe('Audit Sisa Temuan SEDANG (S-02, S-06, S-07, S-09, S-10) & RENDAH (R-01
 					captureSource: 'CAMERA',
 					takenAtDevice: new Date().toISOString(),
 					gpsAvailable: false,
+					isMockLocation: false,
 					locationId: loc.id,
 					mimeType: 'image/jpeg'
 				},
@@ -1086,6 +1093,7 @@ describe('Audit Sisa Temuan SEDANG (S-02, S-06, S-07, S-09, S-10) & RENDAH (R-01
 					captureSource: 'CAMERA',
 					takenAtDevice: new Date().toISOString(),
 					gpsAvailable: false,
+					isMockLocation: false,
 					locationId: loc.id,
 					mimeType: 'image/jpeg'
 				},
@@ -1130,6 +1138,7 @@ describe('Audit Sisa Temuan SEDANG (S-02, S-06, S-07, S-09, S-10) & RENDAH (R-01
 					captureSource: 'CAMERA',
 					takenAtDevice: new Date().toISOString(),
 					gpsAvailable: false,
+					isMockLocation: false,
 					locationId: loc.id,
 					mimeType: 'image/jpeg'
 				},
@@ -1139,6 +1148,32 @@ describe('Audit Sisa Temuan SEDANG (S-02, S-06, S-07, S-09, S-10) & RENDAH (R-01
 				returnCondition: 'NORMAL',
 				evidenceId: retEv.evidence.id
 			});
+		});
+
+		it('[R-11, R-12, R-14, R-15] memverifikasi dokumentasi ruang lingkup shift BR-12 di ASSUMPTIONS.md, hardening Dockerfile non-root + prune devDependencies, serta nama cookie & batasan single-instance di DEPLOY.md', () => {
+			// R-11: docs/ASSUMPTIONS.md mendokumentasikan ruang lingkup seluruh LoanItem aktif sistem pada tutup shift BR-12
+			const assumptionsDoc = readFileSync(join(process.cwd(), 'docs/ASSUMPTIONS.md'), 'utf8');
+			expect(assumptionsDoc).toContain('getActiveOutstandingLoanItems');
+			expect(assumptionsDoc).toContain('BR-12');
+
+			// R-12: Dockerfile memangkas devDependencies namun menjaga prisma tetap tersedia di dependencies, serta memakai USER node
+			const dockerfile = readFileSync(join(process.cwd(), 'Dockerfile'), 'utf8');
+			expect(dockerfile).toContain('npm prune --omit=dev');
+			expect(dockerfile).toContain('USER node');
+			const pkgJson = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as {
+				dependencies?: Record<string, string>;
+				devDependencies?: Record<string, string>;
+			};
+			expect(pkgJson.dependencies?.prisma).toBeTruthy();
+			expect(pkgJson.devDependencies?.prisma).toBeUndefined();
+
+			// R-14 & R-15: docs/DEPLOY.md memakai nama cookie itam_access_token & itam_refresh_token serta mencatat batasan replicas: 1
+			const deployDoc = readFileSync(join(process.cwd(), 'docs/DEPLOY.md'), 'utf8');
+			expect(deployDoc).toContain('itam_access_token');
+			expect(deployDoc).toContain('itam_refresh_token');
+			expect(deployDoc).not.toContain('`itam_access`');
+			expect(deployDoc).not.toContain('`itam_refresh`');
+			expect(deployDoc).toContain('replicas: 1');
 		});
 	});
 });
