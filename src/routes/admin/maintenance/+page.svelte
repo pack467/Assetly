@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DeviceSeats from '$lib/components/DeviceSeats.svelte';
 	import RmaPanel from './RmaPanel.svelte';
 	import CustodyCamera from '$lib/components/CustodyCamera.svelte';
 	import { adminRequest, masterOptions, wibDate, type Option } from '$lib/client/cmdb';
@@ -23,6 +24,7 @@
 	}
 
 	interface MaintenanceTicketRecord {
+		activeLicenseSeats?: { code: string; id: string; name: string }[];
 		id: string;
 		assetId: string;
 		kind: keyof typeof MaintenanceKindLabels;
@@ -610,6 +612,7 @@
 								<span class="rounded-md border border-slate-200 px-2 py-0.5 text-xs text-slate-600">
 									Status Barang: <strong>{AssetStatusLabels[t.asset.status]}</strong>
 								</span>
+								<DeviceSeats seats={t.activeLicenseSeats} />
 								{#if t.custodySummary}
 									<a
 										href={`/admin/custody/${t.custodySummary.id}`}

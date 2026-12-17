@@ -149,7 +149,12 @@
 	}
 
 	async function handleTriggerJob(
-		jobName: 'OVERDUE_ESCALATION' | 'PERIODIC_MAINTENANCE' | 'EVIDENCE_RETENTION' | 'ALL_M5'
+		jobName:
+			| 'OVERDUE_ESCALATION'
+			| 'PERIODIC_MAINTENANCE'
+			| 'EVIDENCE_RETENTION'
+			| 'ALL_M5'
+			| 'LICENSE_EXPIRY'
 	) {
 		errorMsg = '';
 		successMsg = '';
@@ -165,7 +170,19 @@
 				errorMsg = data?.error?.message || 'Gagal memicu job terjadwal.';
 				return;
 			}
-			successMsg = `Job ${jobName} selesai dijalankan secara manual.`;
+			if (jobName === 'LICENSE_EXPIRY') {
+				const result = data.results.LICENSE_EXPIRY;
+				if (!result.ok) errorMsg = 'Pengingat lisensi gagal diproses. Periksa riwayat job.';
+				else
+					successMsg =
+						'Lisensi · terkirim ' +
+						result.summary.sent +
+						', gagal ' +
+						result.summary.failed +
+						', dilewati ' +
+						result.summary.skipped +
+						'.';
+			} else successMsg = `Job ${jobName} selesai dijalankan secara manual.`;
 			await loadJobsAndNotifications();
 		} finally {
 			triggeringJob = false;
@@ -431,6 +448,14 @@
 						class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
 					>
 						Jalankan Retensi Foto (BR-18)
+					</button>
+					<button
+						type="button"
+						disabled={triggeringJob}
+						onclick={() => handleTriggerJob('LICENSE_EXPIRY')}
+						class="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+					>
+						Pengingat lisensi
 					</button>
 					<button
 						type="button"

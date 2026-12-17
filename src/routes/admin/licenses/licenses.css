@@ -1,0 +1,89 @@
+.licenses {
+	display: grid;
+	gap: 1.25rem;
+	color: #1e293b;
+	font-size: 0.9rem;
+	min-width: 0;
+}
+.licenses section {
+	background: white;
+	padding: 1.25rem;
+	border: 1px solid #e2e8f0;
+	border-radius: 0.875rem;
+	min-width: 0;
+	overflow: auto;
+}
+.licenses h1 {
+	font-size: 1.5rem;
+	font-weight: 700;
+}
+.licenses h2 {
+	font-size: 1.05rem;
+	font-weight: 650;
+	margin-bottom: 0.8rem;
+}
+.licenses form,
+.licenses .bar {
+	display: flex;
+	gap: 0.85rem;
+	align-items: end;
+	flex-wrap: wrap;
+}
+.licenses label {
+	display: grid;
+	gap: 0.25rem;
+	font-weight: 500;
+	font-size: 0.83rem;
+}
+.licenses input,
+.licenses select,
+.licenses button {
+	font-size: 0.875rem;
+	background: white;
+	border: 1px solid #cbd5e1;
+	border-radius: 0.45rem;
+	padding: 0.5rem 0.75rem;
+	max-width: 100%;
+}
+.licenses button {
+	cursor: pointer;
+	font-weight: 600;
+}
+.licenses button.primary {
+	background: #1d4ed8;
+	color: white;
+	border-color: #1d4ed8;
+}
+.licenses button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+.licenses a {
+	color: #1d4ed8;
+	text-decoration: underline;
+	font-weight: 600;
+}
+.licenses table {
+	width: 100%;
+	text-align: left;
+	white-space: nowrap;
+	margin: 1rem 0;
+}
+.licenses td,
+.licenses th {
+	padding: 0.7rem;
+	border-bottom: 1px solid #e2e8f0;
+}
+.licenses th {
+	background: #f8fafc;
+	color: #475569;
+}
+.licenses [role='alert'] {
+	background: #fef2f2;
+	color: #991b1b;
+	padding: 0.8rem;
+}
+.licenses p {
+	margin: 0.5rem 0;
+	color: #475569;
+}

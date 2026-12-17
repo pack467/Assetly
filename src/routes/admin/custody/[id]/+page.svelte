@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DeviceSeats from '$lib/components/DeviceSeats.svelte';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import CustodyCamera from '$lib/components/CustodyCamera.svelte';
@@ -47,6 +48,7 @@
 	}
 
 	interface CustodyAssignmentDetail {
+		activeLicenseSeats?: { code: string; id: string; name: string }[];
 		id: string;
 		state: keyof typeof CustodyStateLabels;
 		assignedAt: string;
@@ -413,6 +415,7 @@
 				</div>
 			</div>
 
+			<DeviceSeats seats={assignment.activeLicenseSeats} />
 			{#if assignment.state === 'WITH_EMPLOYEE' || assignment.state === 'READY_FOR_HANDOFF'}
 				<div class="flex flex-wrap gap-2 border-t border-slate-200 pt-4">
 					{#if assignment.state === 'READY_FOR_HANDOFF'}

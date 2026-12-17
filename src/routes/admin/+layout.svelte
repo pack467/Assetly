@@ -109,6 +109,7 @@
 		{ href: '/admin/helpdesk', label: 'Helpdesk' },
 		{ href: '/admin/outages', label: 'Gangguan' },
 		{ href: '/admin/loans', label: 'Peminjaman' },
+		{ href: '/admin/licenses', label: 'Lisensi & Kontrak' },
 		{ href: '/admin/custody', label: 'Custody & BAST' },
 		{ href: '/admin/maintenance', label: 'Perbaikan' },
 		{ href: '/admin/consumables', label: 'Stok IT' },
