@@ -955,6 +955,10 @@
 											window.scrollTo({ top: 0 });
 										}}>Profil &amp; garansi</button
 									>
+									<a
+										class="text-xs font-semibold text-slate-800 underline"
+										href={'/admin/assets/' + item.id + '/vault'}>Brankas</a
+									>
 									{#if getAllowedAdminSpecialStatusTargets(item.status).length > 0}
 										<button
 											type="button"
