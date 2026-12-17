@@ -33,6 +33,8 @@ export const handle: Handle = async ({ event, resolve }) => {
 	event.locals.user = null;
 	event.locals.sessionId = null;
 
+	const vaultPath = /^\/api\/v1\/assets\/[^/]+\/secrets(?:\/|$)/.test(event.url.pathname);
+	if (vaultPath) event.setHeaders({ 'cache-control': 'private, no-store' });
 	const hasOriginHeader = event.request.headers.has('origin');
 	const requestOrigin = event.request.headers.get('origin')?.trim() || null;
 	const corsHeaders = getCorsHeadersForOrigin(requestOrigin);
@@ -203,7 +205,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 		logger.info({
 			requestId: event.locals.requestId,
 			method: event.request.method,
-			path: event.url.pathname,
+			path: vaultPath ? '/api/v1/assets/[id]/secrets' : event.url.pathname,
 			status: response.status,
 			durationMs,
 			userId: event.locals.user?.id ?? null
