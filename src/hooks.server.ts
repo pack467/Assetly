@@ -74,32 +74,6 @@ export const handle: Handle = async ({ event, resolve }) => {
 		event.url.pathname === '/api/v1/outages/active' ||
 		event.url.pathname.startsWith('/api/v1/quick-report/');
 
-	// Bagian 15 & S-06: Paksa pembaruan aplikasi Android lama bila MIN_APP_VERSION diatur
-	// (menolak klien mobile yang mengirim X-App-Version di bawah batas MAUPUN APK lama yang tidak mengirim header X-App-Version)
-	const minVersion = process.env.MIN_APP_VERSION?.trim();
-	const clientVersion = event.request.headers.get('x-app-version')?.trim() || null;
-	if (minVersion) {
-		const isMobileApiClient =
-			Boolean(clientVersion) ||
-			(event.url.pathname.startsWith('/api/') &&
-				!isPublicUnversionedApi &&
-				(hasBearerHeader || (Boolean(requestOrigin) && corsHeaders !== null && !isSameOrigin)));
-
-		if (isMobileApiClient && (!clientVersion || compareSemver(clientVersion, minVersion) < 0)) {
-			const updateResp = toErrorResponse(
-				new AppError(
-					'APP_UPDATE_REQUIRED',
-					clientVersion
-						? `Versi aplikasi (${clientVersion}) sudah usang. Harap perbarui ke minimal versi ${minVersion}.`
-						: `Aplikasi belum menyertakan identitas versi terbaru. Harap perbarui aplikasi ITAM ke minimal versi ${minVersion}.`,
-					{ minAppVersion: minVersion, currentVersion: clientVersion }
-				)
-			);
-			updateResp.headers.set('x-request-id', event.locals.requestId);
-			return corsHeaders ? applyHeaders(updateResp, corsHeaders) : updateResp;
-		}
-	}
-
 	// Bagian 12 (#1): Pengecekan Origin / CSRF terpusat untuk seluruh metode tulis (POST, PUT, PATCH, DELETE)
 	if (STATE_CHANGING_METHODS.has(method)) {
 		if (hasBearerHeader) {
@@ -141,6 +115,33 @@ export const handle: Handle = async ({ event, resolve }) => {
 				}
 				return csrfResp;
 			}
+		}
+	}
+
+	// Bagian 15 & S-06: Paksa pembaruan aplikasi Android lama bila MIN_APP_VERSION diatur
+	// (APK generasi awal 0.1.0 yang belum mengirim X-App-Version diperlakukan sebagai versi 0.1.0 sehingga wajib update begitu MIN_APP_VERSION > 0.1.0)
+	const minVersion = process.env.MIN_APP_VERSION?.trim();
+	const clientVersion = event.request.headers.get('x-app-version')?.trim() || null;
+	if (minVersion) {
+		const isMobileApiClient =
+			Boolean(clientVersion) ||
+			(event.url.pathname.startsWith('/api/') &&
+				!isPublicUnversionedApi &&
+				(hasBearerHeader || (Boolean(requestOrigin) && corsHeaders !== null && !isSameOrigin)));
+
+		const effectiveClientVersion = clientVersion ?? '0.1.0';
+		if (isMobileApiClient && compareSemver(effectiveClientVersion, minVersion) < 0) {
+			const updateResp = toErrorResponse(
+				new AppError(
+					'APP_UPDATE_REQUIRED',
+					clientVersion
+						? `Versi aplikasi (${clientVersion}) sudah usang. Harap perbarui ke minimal versi ${minVersion}.`
+						: `Aplikasi versi lama belum menyertakan identitas versi terbaru. Harap perbarui aplikasi ITAM ke minimal versi ${minVersion}.`,
+					{ minAppVersion: minVersion, currentVersion: clientVersion }
+				)
+			);
+			updateResp.headers.set('x-request-id', event.locals.requestId);
+			return corsHeaders ? applyHeaders(updateResp, corsHeaders) : updateResp;
 		}
 	}
 

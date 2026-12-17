@@ -12,9 +12,22 @@ import { createCategory } from '../src/lib/server/services/categoryService';
 import { createLocation } from '../src/lib/server/services/locationService';
 import { createUser } from '../src/lib/server/services/userService';
 import { createAsset } from '../src/lib/server/services/assetService';
+import {
+	createLoan,
+	getLoanDetail,
+	listLoans,
+	returnLoanItem
+} from '../src/lib/server/services/loanService';
+import { createHandover } from '../src/lib/server/services/handoverService';
+import { listAuditLogs } from '../src/lib/server/services/auditService';
+import { loginUser } from '../src/lib/server/auth/service';
+import * as passwordModule from '../src/lib/server/auth/password';
+import { parseAllowedCorsOrigins } from '../src/lib/server/cors';
+import { POST as postEvidenceHandler } from '../src/routes/api/v1/evidence/+server';
 import { GET as getHandoversHandler } from '../src/routes/api/v1/handovers/+server';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { vi } from 'vitest';
 import { createMobileApiClient } from '../src/lib/client/api';
 import { createMemoryTokenStorage } from '../src/lib/client/tokenStorage';
 import { createMemoryOfflineQueueStorage } from '../src/lib/client/offlineQueue';
@@ -696,6 +709,436 @@ describe('Audit Sisa Temuan SEDANG (S-02, S-06, S-07, S-09, S-10) & RENDAH (R-01
 			expect(adminUsersSvelte).toContain('totalPages');
 			expect(adminUsersSvelte).toContain('Sebelumnya');
 			expect(adminUsersSvelte).toContain('Berikutnya');
+		});
+	});
+
+	describe('[R-01 s.d. R-09] Perbaikan Temuan RENDAH Kode & Keamanan', () => {
+		const VALID_JPEG = Buffer.from([
+			0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00,
+			0x48, 0x00, 0x48, 0x00, 0x00, 0xff, 0xd9
+		]);
+
+		it('[R-01, R-02, R-03] memeriksa auto-sync pendingCount + syncingCount > 0 di /m/+layout.svelte serta cache bertahap dan cooldown scan QR gagal di /m/scan/+page.svelte', () => {
+			const layoutSrc = readFileSync(
+				join(process.cwd(), 'src/routes/m/+layout.svelte'),
+				'utf8'
+			).replace(/\s+/g, ' ');
+			expect(layoutSrc).toContain('queueSummary.pendingCount + queueSummary.syncingCount > 0');
+
+			const scanSrc = readFileSync(
+				join(process.cwd(), 'src/routes/m/scan/+page.svelte'),
+				'utf8'
+			).replace(/\s+/g, ' ');
+			expect(scanSrc).toContain('hydrateRemainingOfflineAssetPages');
+			expect(scanSrc).toContain('FAILED_SCAN_COOLDOWN_MS');
+			expect(scanSrc).toContain('recentFailedScans');
+		});
+
+		it('[R-04] menolak expectedReturnAt di masa lalu pada createLoan, menerima pinjaman offline sah berdasarkan clientCreatedAt, dan menjaga input tanggal kosong di UI /m', async () => {
+			const suffix = randomUUID().slice(0, 8);
+			const pwdHash = await hashPassword('AuditR04!2026');
+			const adminDb = await prisma.user.create({
+				data: {
+					name: `Admin R04 ${suffix}`,
+					email: `admin-r04-${suffix}@itam.local`,
+					passwordHash: pwdHash,
+					role: 'ADMIN',
+					isActive: true
+				}
+			});
+			const adminActor: PolicyUser = { id: adminDb.id, role: 'ADMIN', isActive: true };
+
+			const [cat, loc] = await Promise.all([
+				prisma.category.create({
+					data: { name: `Kat R04 ${suffix}`, requiresApproval: false }
+				}),
+				prisma.location.create({
+					data: { name: `Lok R04 ${suffix}`, radiusM: 100, isActive: true }
+				})
+			]);
+
+			const asset = await prisma.asset.create({
+				data: {
+					code: `AST-R04-${suffix.toUpperCase()}`,
+					qrToken: `qr-r04-${randomUUID()}`,
+					name: 'Proyektor Uji R04',
+					categoryId: cat.id,
+					homeLocationId: loc.id,
+					status: 'AVAILABLE'
+				}
+			});
+
+			const ev = await uploadEvidence(adminActor, {
+				meta: {
+					purpose: 'CHECKOUT',
+					captureSource: 'CAMERA',
+					takenAtDevice: new Date().toISOString(),
+					gpsAvailable: false,
+					locationId: loc.id,
+					mimeType: 'image/jpeg'
+				},
+				fileBuffer: VALID_JPEG
+			});
+
+			// 1. expectedReturnAt 2 jam di masa lalu -> ditolak 400 VALIDATION_ERROR
+			await expect(
+				createLoan(adminActor, {
+					assetId: asset.id,
+					evidenceId: ev.evidence.id,
+					purpose: 'Pinjam Masa Lalu',
+					expectedReturnAt: new Date(Date.now() - 2 * 3600 * 1000).toISOString()
+				})
+			).rejects.toMatchObject({
+				code: 'VALIDATION_ERROR',
+				status: 400,
+				details: { field: 'expectedReturnAt' }
+			});
+
+			// 2. Sync offline yang dibuat 6 jam lalu dengan expectedReturnAt 3 jam lalu (sah saat dibuat offline!) -> ACCEPTED
+			const syncOpId = randomUUID();
+			const syncBatch = await processSyncBatch(adminActor, {
+				operations: [
+					{
+						clientOpId: syncOpId,
+						type: 'LOAN_CREATE',
+						clientCreatedAt: new Date(Date.now() - 6 * 3600 * 1000).toISOString(),
+						payload: {
+							assetId: asset.id,
+							evidenceId: ev.evidence.id,
+							purpose: 'Pinjam Offline Sah Saat Dibuat',
+							expectedReturnAt: new Date(Date.now() - 3 * 3600 * 1000).toISOString()
+						}
+					}
+				]
+			});
+			expect(syncBatch.results[0].status).toBe('ACCEPTED');
+
+			// Bersihkan pinjaman aktif
+			const activeItem = await prisma.loanItem.findFirstOrThrow({
+				where: { assetId: asset.id, returnedAt: null }
+			});
+			const retEv = await uploadEvidence(adminActor, {
+				meta: {
+					purpose: 'RETURN',
+					captureSource: 'CAMERA',
+					takenAtDevice: new Date().toISOString(),
+					gpsAvailable: false,
+					locationId: loc.id,
+					mimeType: 'image/jpeg'
+				},
+				fileBuffer: VALID_JPEG
+			});
+			await returnLoanItem(adminActor, activeItem.id, {
+				returnCondition: 'NORMAL',
+				evidenceId: retEv.evidence.id
+			});
+
+			// 3. UI /m/assets/[code] dan /m/cart memvalidasi parsedReturnDate sebelum toISOString()
+			const assetDetailSrc = readFileSync(
+				join(process.cwd(), 'src/routes/m/assets/[code]/+page.svelte'),
+				'utf8'
+			);
+			const cartSrc = readFileSync(join(process.cwd(), 'src/routes/m/cart/+page.svelte'), 'utf8');
+			expect(assetDetailSrc).toContain('Number.isNaN(parsedReturnDate.getTime())');
+			expect(cartSrc).toContain('Number.isNaN(parsedReturnDate.getTime())');
+		});
+
+		it('[R-05] memperlakukan filter to=YYYY-MM-DD secara inklusif sepanjang hari tersebut di listAuditLogs', async () => {
+			const suffix = randomUUID().slice(0, 8);
+			const pwdHash = await hashPassword('AuditR05!2026');
+			const adminDb = await prisma.user.create({
+				data: {
+					name: `Admin R05 ${suffix}`,
+					email: `admin-r05-${suffix}@itam.local`,
+					passwordHash: pwdHash,
+					role: 'ADMIN',
+					isActive: true
+				}
+			});
+			const adminActor: PolicyUser = { id: adminDb.id, role: 'ADMIN', isActive: true };
+
+			const actionTag = `TEST_R05_${suffix.toUpperCase()}`;
+			await prisma.auditLog.create({
+				data: {
+					actorId: adminActor.id,
+					action: actionTag,
+					entityType: 'SystemTest',
+					entityId: suffix,
+					createdAt: new Date('2026-11-28T15:45:00.000Z')
+				}
+			});
+
+			const logs = await listAuditLogs(adminActor, {
+				action: actionTag,
+				from: '2026-11-28',
+				to: '2026-11-28'
+			});
+			expect(logs.items.length).toBe(1);
+			expect(logs.items[0].action).toBe(actionTag);
+		});
+
+		it('[R-06] menjamin idempotensi unggah foto Evidence terhadap retry jaringan via clientEvidenceKey di uploadEvidence dan syncManager', async () => {
+			const suffix = randomUUID().slice(0, 8);
+			const loc = await prisma.location.create({
+				data: { name: `Lok R06 ${suffix}`, radiusM: 100, isActive: true }
+			});
+
+			// 1. Retry langsung ke POST /api/v1/evidence dengan clientEvidenceKey yang sama mengembalikan Evidence yang sama tanpa duplikat baris/berkas
+			const evidenceKey = `op-${randomUUID()}:primary`;
+			const makeReq = () =>
+				new Request('http://localhost/api/v1/evidence', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						purpose: 'CHECKOUT',
+						captureSource: 'CAMERA',
+						takenAtDevice: new Date().toISOString(),
+						gpsAvailable: false,
+						locationId: loc.id,
+						clientEvidenceKey: evidenceKey,
+						imageBase64: VALID_JPEG.toString('base64')
+					})
+				});
+
+			const res1 = await postEvidenceHandler({
+				request: makeReq(),
+				locals: { requestId: 'r06-1', user: officerActor, sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(res1.status).toBe(201);
+			const body1 = await res1.json();
+
+			const res2 = await postEvidenceHandler({
+				request: makeReq(),
+				locals: { requestId: 'r06-2', user: officerActor, sessionId: null },
+				getClientAddress: () => '127.0.0.1'
+			} as never);
+			expect(res2.status).toBe(200);
+			const body2 = await res2.json();
+			expect(body2.evidence.id).toBe(body1.evidence.id);
+
+			const dbCount = await prisma.evidence.count({
+				where: { clientEvidenceKey: evidenceKey }
+			});
+			expect(dbCount).toBe(1);
+
+			// 2. syncManager menyertakan field clientEvidenceKey berbasis clientOpId saat mengunggah FormData ke /api/v1/evidence
+			const queueStorage = createMemoryOfflineQueueStorage();
+			const tokenStorage = createMemoryTokenStorage({
+				accessToken: officerToken,
+				refreshToken: 'rt-r06'
+			});
+			let seenClientEvidenceKey: string | null = null;
+
+			const queued = await enqueueOfflineOperation(
+				{
+					userId: officerActor.id,
+					type: 'SHIFT_CLOSE',
+					label: 'Tutup Shift R06',
+					payload: { shiftId: randomUUID(), items: [] },
+					pendingEvidence: {
+						purpose: 'HANDOVER',
+						captureSource: 'CAMERA',
+						takenAtDevice: new Date().toISOString(),
+						gpsAvailable: false,
+						latitude: null,
+						longitude: null,
+						accuracyM: null,
+						isMockLocation: false,
+						locationId: loc.id,
+						imageBase64: VALID_JPEG.toString('base64'),
+						mimeType: 'image/jpeg'
+					}
+				},
+				queueStorage
+			);
+
+			const spyApi = createMobileApiClient({
+				baseUrl: 'https://itam.internal',
+				storage: tokenStorage,
+				fetchFn: async (input, init) => {
+					const url = String(input);
+					if (url.endsWith('/api/v1/evidence')) {
+						const fd = init?.body as FormData;
+						seenClientEvidenceKey = (fd.get('clientEvidenceKey') as string) ?? null;
+						return new Response(JSON.stringify({ evidence: { id: body1.evidence.id } }), {
+							status: 201,
+							headers: { 'content-type': 'application/json' }
+						});
+					}
+					return new Response(
+						JSON.stringify({
+							results: [
+								{
+									clientOpId: queued.clientOpId,
+									type: 'SHIFT_CLOSE',
+									status: 'ACCEPTED',
+									idempotentReplay: false,
+									syncOperationId: randomUUID(),
+									conflictReason: null
+								}
+							]
+						}),
+						{ status: 200, headers: { 'content-type': 'application/json' } }
+					);
+				}
+			});
+
+			await syncPendingOperations({
+				apiClient: spyApi,
+				storage: queueStorage,
+				userId: officerActor.id,
+				force: true
+			});
+			expect(seenClientEvidenceKey).toBe(`${queued.clientOpId}:primary`);
+		});
+
+		it('[R-07, R-08] menjalankan verifyDummyPassword saat email login tidak ditemukan/nonaktif dan mem-cache hasil parseAllowedCorsOrigins', async () => {
+			// R-07: Spy pada verifyDummyPassword saat email tidak terdaftar
+			const spyDummy = vi.spyOn(passwordModule, 'verifyDummyPassword');
+			try {
+				await expect(
+					loginUser({
+						email: `tidak-ada-${randomUUID()}@itam.local`,
+						password: 'PasswordSembarang123!',
+						ip: '10.200.1.5'
+					})
+				).rejects.toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
+				expect(spyDummy).toHaveBeenCalledTimes(1);
+			} finally {
+				spyDummy.mockRestore();
+			}
+
+			// R-08: Referensi Set yang sama dikembalikan dari cache selama CORS_ALLOWED_ORIGINS tidak berubah, dan wildcard tetap ditolak
+			const firstSet = parseAllowedCorsOrigins();
+			const secondSet = parseAllowedCorsOrigins();
+			expect(secondSet).toBe(firstSet);
+			expect(() => parseAllowedCorsOrigins('https://localhost,*')).toThrow(/wildcard/i);
+		});
+
+		it('[R-09] menyertakan pinjaman yang pernah ditangani OFFICER lewat Handover di listLoans dan getLoanDetail', async () => {
+			const suffix = randomUUID().slice(0, 8);
+			const pwdHash = await hashPassword('AuditR09!2026');
+			const [borrowerDb, handlerOfficerDb, unrelatedOfficerDb] = await Promise.all([
+				prisma.user.create({
+					data: {
+						name: `Borrower R09 ${suffix}`,
+						email: `bor-r09-${suffix}@itam.local`,
+						passwordHash: pwdHash,
+						role: 'BORROWER',
+						isActive: true
+					}
+				}),
+				prisma.user.create({
+					data: {
+						name: `Officer Handler R09 ${suffix}`,
+						email: `off-h-r09-${suffix}@itam.local`,
+						passwordHash: pwdHash,
+						role: 'OFFICER',
+						isActive: true
+					}
+				}),
+				prisma.user.create({
+					data: {
+						name: `Officer Unrelated R09 ${suffix}`,
+						email: `off-u-r09-${suffix}@itam.local`,
+						passwordHash: pwdHash,
+						role: 'OFFICER',
+						isActive: true
+					}
+				})
+			]);
+
+			const borrowerActor: PolicyUser = { id: borrowerDb.id, role: 'BORROWER', isActive: true };
+			const handlerOfficer: PolicyUser = {
+				id: handlerOfficerDb.id,
+				role: 'OFFICER',
+				isActive: true
+			};
+			const unrelatedOfficer: PolicyUser = {
+				id: unrelatedOfficerDb.id,
+				role: 'OFFICER',
+				isActive: true
+			};
+
+			const [cat, loc] = await Promise.all([
+				prisma.category.create({
+					data: { name: `Kat R09 ${suffix}`, requiresApproval: false }
+				}),
+				prisma.location.create({
+					data: { name: `Lok R09 ${suffix}`, radiusM: 100, isActive: true }
+				})
+			]);
+			const asset = await prisma.asset.create({
+				data: {
+					code: `AST-R09-${suffix.toUpperCase()}`,
+					qrToken: `qr-r09-${randomUUID()}`,
+					name: 'Modem Lapangan R09',
+					categoryId: cat.id,
+					homeLocationId: loc.id,
+					status: 'AVAILABLE'
+				}
+			});
+
+			const ev = await uploadEvidence(borrowerActor, {
+				meta: {
+					purpose: 'CHECKOUT',
+					captureSource: 'CAMERA',
+					takenAtDevice: new Date().toISOString(),
+					gpsAvailable: false,
+					locationId: loc.id,
+					mimeType: 'image/jpeg'
+				},
+				fileBuffer: VALID_JPEG
+			});
+
+			// Borrower membuat sendiri peminjaman (createdById = borrower, borrowerId = borrower)
+			const createdLoan = await createLoan(borrowerActor, {
+				assetId: asset.id,
+				evidenceId: ev.evidence.id,
+				purpose: 'Tugas Lapangan R09',
+				expectedReturnAt: new Date(Date.now() + 86400_000).toISOString()
+			});
+
+			// Handler Officer membuat penyerahan awal (giverId = handlerOfficer, receiverId = borrower)
+			await createHandover(handlerOfficer, {
+				loanId: createdLoan.loan.id,
+				giverId: handlerOfficer.id,
+				receiverId: borrowerActor.id,
+				autoConfirmGiver: true
+			});
+
+			// Handler Officer sekarang berhak membaca detail & melihatnya di listLoans
+			const detailForHandler = await getLoanDetail(handlerOfficer, createdLoan.loan.id);
+			expect(detailForHandler.loan.id).toBe(createdLoan.loan.id);
+
+			const listForHandler = await listLoans(handlerOfficer, { pageSize: 50 });
+			expect(listForHandler.items.some((l) => l.id === createdLoan.loan.id)).toBe(true);
+
+			// Officer lain yang tidak terlibat tetap ditolak FORBIDDEN di getLoanDetail dan tidak melihatnya di listLoans
+			await expect(getLoanDetail(unrelatedOfficer, createdLoan.loan.id)).rejects.toMatchObject({
+				code: 'FORBIDDEN',
+				status: 403
+			});
+			const listForUnrelated = await listLoans(unrelatedOfficer, { pageSize: 50 });
+			expect(listForUnrelated.items.some((l) => l.id === createdLoan.loan.id)).toBe(false);
+
+			// Bersihkan pinjaman aktif agar tidak mengganggu test shift lain
+			const retEv = await uploadEvidence(borrowerActor, {
+				meta: {
+					purpose: 'RETURN',
+					captureSource: 'CAMERA',
+					takenAtDevice: new Date().toISOString(),
+					gpsAvailable: false,
+					locationId: loc.id,
+					mimeType: 'image/jpeg'
+				},
+				fileBuffer: VALID_JPEG
+			});
+			await returnLoanItem(borrowerActor, createdLoan.loan.items[0].id, {
+				returnCondition: 'NORMAL',
+				evidenceId: retEv.evidence.id
+			});
 		});
 	});
 });

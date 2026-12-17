@@ -297,8 +297,14 @@
 		successBanner = '';
 		queuedBanner = '';
 
-		if (!expectedReturnDate) {
-			errorMsg = 'Tanggal rencana pengembalian wajib diisi.';
+		const trimmedReturnDate = expectedReturnDate.trim();
+		const parsedReturnDate = trimmedReturnDate ? new Date(trimmedReturnDate) : null;
+		if (!parsedReturnDate || Number.isNaN(parsedReturnDate.getTime())) {
+			errorMsg = 'Tanggal rencana pengembalian wajib diisi dengan format yang benar.';
+			return;
+		}
+		if (parsedReturnDate.getTime() <= Date.now()) {
+			errorMsg = 'Tanggal rencana pengembalian harus berada di masa depan.';
 			return;
 		}
 
@@ -307,7 +313,7 @@
 			const queued = await enqueueCartCheckoutOperation({
 				purpose: purposeChoice,
 				purposeNote: purposeNote.trim() || null,
-				expectedReturnAt: new Date(expectedReturnDate).toISOString(),
+				expectedReturnAt: parsedReturnDate.toISOString(),
 				gpsAvailable,
 				latitude: gpsAvailable ? latitude : null,
 				longitude: gpsAvailable ? longitude : null,

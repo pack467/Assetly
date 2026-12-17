@@ -68,6 +68,7 @@ export const POST: RequestHandler = async (event) => {
 				isMockLocation: rawMock === 'true' || rawMock === '1',
 				locationId: (formData.get('locationId') as string) || null,
 				locationNote: (formData.get('locationNote') as string) || null,
+				clientEvidenceKey: (formData.get('clientEvidenceKey') as string) || null,
 				mimeType: filePart.type || 'image/jpeg'
 			});
 
@@ -77,7 +78,9 @@ export const POST: RequestHandler = async (event) => {
 				ip,
 				event.locals.sessionId
 			);
-			return json(mapEvidenceResponseDto(event.locals.user, result), { status: 201 });
+			return json(mapEvidenceResponseDto(event.locals.user, result), {
+				status: result.idempotentReplay ? 200 : 201
+			});
 		}
 
 		const body = await event.request.json();
@@ -112,7 +115,9 @@ export const POST: RequestHandler = async (event) => {
 			ip,
 			event.locals.sessionId
 		);
-		return json(mapEvidenceResponseDto(event.locals.user, result), { status: 201 });
+		return json(mapEvidenceResponseDto(event.locals.user, result), {
+			status: result.idempotentReplay ? 200 : 201
+		});
 	} catch (err) {
 		return toErrorResponse(err);
 	}

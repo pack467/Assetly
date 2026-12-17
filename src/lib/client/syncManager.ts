@@ -212,7 +212,8 @@ function attachEvidenceIdToPayload(
 
 async function uploadSinglePendingEvidence(
 	api: MobileApiClient,
-	ev: PendingEvidencePayload
+	ev: PendingEvidencePayload,
+	clientEvidenceKey?: string
 ): Promise<
 	| { ok: true; uploadedEvidenceId: string }
 	| { ok: false; permanentReject: true; errorCode: string | null; friendlyMsg: string }
@@ -255,6 +256,9 @@ async function uploadSinglePendingEvidence(
 	formData.set('isMockLocation', String(ev.isMockLocation));
 	if (ev.locationId) {
 		formData.set('locationId', ev.locationId);
+	}
+	if (clientEvidenceKey) {
+		formData.set('clientEvidenceKey', clientEvidenceKey);
 	}
 
 	const evRes = await api.post('/api/v1/evidence', formData);
@@ -389,7 +393,11 @@ async function executeSyncPendingOperations(
 			} | null = null;
 
 			if (item.pendingEvidence && !item.pendingEvidence.uploadedEvidenceId) {
-				const uploadRes = await uploadSinglePendingEvidence(api, item.pendingEvidence);
+				const uploadRes = await uploadSinglePendingEvidence(
+					api,
+					item.pendingEvidence,
+					`${item.clientOpId}:primary`
+				);
 				if (!uploadRes.ok) {
 					permanentEvidenceRejection = uploadRes;
 				} else {
@@ -436,7 +444,11 @@ async function executeSyncPendingOperations(
 							: evIdx;
 
 					if (!currentEv.uploadedEvidenceId) {
-						const uploadRes = await uploadSinglePendingEvidence(api, currentEv);
+						const uploadRes = await uploadSinglePendingEvidence(
+							api,
+							currentEv,
+							`${item.clientOpId}:extra:${evIdx}`
+						);
 						if (!uploadRes.ok) {
 							permanentEvidenceRejection = uploadRes;
 							break;

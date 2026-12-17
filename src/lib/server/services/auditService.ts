@@ -20,14 +20,26 @@ export async function listAuditLogs(
 	const pageSize = Math.min(100, Math.max(1, params.pageSize ?? 20));
 	const skip = (page - 1) * pageSize;
 
-	const createdAtFilter: { gte?: Date; lte?: Date } = {};
+	const createdAtFilter: { gte?: Date; lte?: Date; lt?: Date } = {};
 	if (params.from) {
-		const d = new Date(params.from);
+		const trimmedFrom = params.from.trim();
+		const d = /^\d{4}-\d{2}-\d{2}$/.test(trimmedFrom)
+			? new Date(`${trimmedFrom}T00:00:00.000Z`)
+			: new Date(trimmedFrom);
 		if (!isNaN(d.getTime())) createdAtFilter.gte = d;
 	}
 	if (params.to) {
-		const d = new Date(params.to);
-		if (!isNaN(d.getTime())) createdAtFilter.lte = d;
+		const trimmedTo = params.to.trim();
+		if (/^\d{4}-\d{2}-\d{2}$/.test(trimmedTo)) {
+			// R-05: Filter tanggal-saja (YYYY-MM-DD) dibuat inklusif sepanjang hari tersebut dengan memakai < awal hari berikutnya
+			const dStart = new Date(`${trimmedTo}T00:00:00.000Z`);
+			if (!isNaN(dStart.getTime())) {
+				createdAtFilter.lt = new Date(dStart.getTime() + 86_400_000);
+			}
+		} else {
+			const d = new Date(trimmedTo);
+			if (!isNaN(d.getTime())) createdAtFilter.lte = d;
+		}
 	}
 
 	const where = {

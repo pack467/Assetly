@@ -2,7 +2,7 @@ import { prisma } from '$lib/server/db';
 import { DEFAULT_TX_OPTIONS, writeAuditLog } from '$lib/server/audit';
 import { assertCan, type PolicyUser } from '$lib/server/policy';
 import { AppError } from '$lib/shared/errors';
-import { verifyPassword } from './password';
+import { verifyDummyPassword, verifyPassword } from './password';
 import { assertLoginAllowed, clearPairLoginFailures, recordLoginFailure } from './rateLimit';
 import {
 	generateRefreshToken,
@@ -32,6 +32,7 @@ export async function loginUser(params: LoginParams) {
 	});
 
 	if (!user || !user.isActive) {
+		await verifyDummyPassword(params.password);
 		recordLoginFailure({ email: normalizedEmail, ip: normalizedIp });
 		throw new AppError('UNAUTHENTICATED', 'Email atau password salah.');
 	}

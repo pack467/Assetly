@@ -31,27 +31,63 @@
 	let loadingAssets = $state(true);
 	let cartCount = $state(0);
 	let unsubscribeCart: (() => void) | null = null;
+	let destroyed = false;
+
+	const FAILED_SCAN_COOLDOWN_MS = 4000;
+	const MAX_OFFLINE_CACHE_PAGES = 10; // hingga 1.000 barang di-cache bertahap di latar belakang (R-02)
+	const recentFailedScans = new Map<string, number>();
+
+	async function hydrateRemainingOfflineAssetPages(initialItems: QuickAsset[], totalPages: number) {
+		const maxPage = Math.min(totalPages, MAX_OFFLINE_CACHE_PAGES);
+		if (maxPage <= 1) return;
+
+		const byId = new Map<string, QuickAsset>();
+		for (const item of initialItems) {
+			byId.set(item.id, item);
+		}
+
+		for (let pageNo = 2; pageNo <= maxPage; pageNo++) {
+			if (destroyed) return;
+			try {
+				const res = await mobileApi.get(`/api/v1/assets?page=${pageNo}&pageSize=100`);
+				if (!res.ok) break;
+				const data = await res.json();
+				const pageItems = (data.items ?? []) as QuickAsset[];
+				if (pageItems.length === 0) break;
+				for (const item of pageItems) {
+					byId.set(item.id, item);
+				}
+				saveCachedAssetsList(Array.from(byId.values()));
+			} catch {
+				break;
+			}
+		}
+	}
 
 	async function loadQuickAssets() {
 		loadingAssets = true;
 		try {
-			const res = await mobileApi.get('/api/v1/assets?pageSize=50');
+			const res = await mobileApi.get('/api/v1/assets?page=1&pageSize=100');
 			if (res.ok) {
 				const data = await res.json();
 				const items = (data.items ?? []) as QuickAsset[];
-				quickAssets = items;
+				const totalPages = Number(data.pagination?.totalPages ?? 1);
+				quickAssets = items.slice(0, 50);
 				isUsingOfflineCache = false;
 				saveCachedAssetsList(items);
+				if (totalPages > 1) {
+					hydrateRemainingOfflineAssetPages(items, totalPages).catch(() => {});
+				}
 				return;
 			}
 			const cached = getCachedAssetsList() as QuickAsset[];
 			if (cached.length > 0) {
-				quickAssets = cached;
+				quickAssets = cached.slice(0, 50);
 				isUsingOfflineCache = true;
 			}
 		} catch {
 			const cached = getCachedAssetsList() as QuickAsset[];
-			quickAssets = cached;
+			quickAssets = cached.slice(0, 50);
 			isUsingOfflineCache = cached.length > 0;
 		} finally {
 			loadingAssets = false;
@@ -100,12 +136,21 @@
 						const barcodes = await detector.detect(videoEl);
 						const raw = barcodes[0]?.rawValue?.trim();
 						if (raw) {
-							await resolveScannedValue(raw);
+							const lastFailedAt = recentFailedScans.get(raw);
+							if (lastFailedAt && Date.now() - lastFailedAt < FAILED_SCAN_COOLDOWN_MS) {
+								return;
+							}
+							await resolveScannedValue(raw, { fromCamera: true });
 						}
 					} catch {
 						// abaikan frame gagal
 					}
 				}, 450);
+			} else {
+				// R-03: Hentikan stream kamera bila WebView/iOS belum mendukung BarcodeDetector native agar pengguna langsung diarahkan ke input manual
+				stopQrCamera();
+				cameraError =
+					'Pemindaian QR otomatis langsung belum didukung di peramban/WebView perangkat ini. Silakan masukkan Kode Barang atau Nomor Seri secara manual di kolom bawah (BR-24).';
 			}
 		} catch {
 			cameraError =
@@ -127,7 +172,7 @@
 		cameraActive = false;
 	}
 
-	async function resolveScannedValue(rawValue: string) {
+	async function resolveScannedValue(rawValue: string, options: { fromCamera?: boolean } = {}) {
 		if (searching) return;
 		searching = true;
 		errorMsg = '';
@@ -136,6 +181,7 @@
 			const resQr = await mobileApi.get(`/api/v1/assets/by-qr/${encodeURIComponent(rawValue)}`);
 			if (resQr.ok) {
 				const data = await resQr.json();
+				recentFailedScans.delete(rawValue);
 				stopQrCamera();
 				await goto(`/m/assets/${encodeURIComponent(data.asset.code)}`);
 				return;
@@ -145,11 +191,15 @@
 			const resCode = await mobileApi.get(`/api/v1/assets/by-code/${encodeURIComponent(rawValue)}`);
 			const dataCode = await resCode.json();
 			if (resCode.ok) {
+				recentFailedScans.delete(rawValue);
 				stopQrCamera();
 				await goto(`/m/assets/${encodeURIComponent(dataCode.asset.code)}`);
 				return;
 			}
 
+			if (options.fromCamera) {
+				recentFailedScans.set(rawValue, Date.now());
+			}
 			errorMsg = formatFriendlyErrorMessage(
 				dataCode,
 				`Barang dengan kode atau QR "${rawValue}" tidak ditemukan.`
@@ -158,10 +208,14 @@
 			// Bagian 10.2 (#3): Saat offline, cari dari cache barang lokal (kode, qrToken/qrTokenHash, atau nomor seri)
 			const cached = await findCachedAssetByCodeOrQrAsync(rawValue);
 			if (cached) {
+				recentFailedScans.delete(rawValue);
 				isUsingOfflineCache = true;
 				stopQrCamera();
 				await goto(`/m/assets/${encodeURIComponent(cached.asset.code)}`);
 				return;
+			}
+			if (options.fromCamera) {
+				recentFailedScans.set(rawValue, Date.now());
 			}
 			errorMsg = `HP sedang offline dan barang dengan kode/QR "${rawValue}" belum tersimpan di cache lokal HP.`;
 		} finally {
@@ -185,6 +239,7 @@
 	});
 
 	onDestroy(() => {
+		destroyed = true;
 		stopQrCamera();
 		if (unsubscribeCart) {
 			unsubscribeCart();

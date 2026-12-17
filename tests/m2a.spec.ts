@@ -1193,15 +1193,20 @@ describe('M2 Tahap 2A: Bukti Foto, Penilaian Risiko, Peminjaman, Konkurensi Para
 				createTestEvidence(borrower1, 'CHECKOUT')
 			]);
 
-			// Buat permintaan pinjam PENDING_APPROVAL yang expectedReturnAt-nya sudah lewat 1 jam lalu
-			const pastReturnAt = new Date(Date.now() - 3600 * 1000).toISOString();
+			// Buat permintaan pinjam PENDING_APPROVAL, lalu simulasikan waktu rencana kembali sudah lewat 1 jam saat belum disetujui
+			const initialFutureReturnAt = new Date(Date.now() + 3600 * 1000).toISOString();
+			const pastReturnAt = new Date(Date.now() - 3600 * 1000);
 			const pendingLoanRes = await createLoan(borrower1, {
 				assetId: pendingAsset.id,
 				evidenceId: ev1.id,
 				purpose: 'Permintaan Belum Disetujui Admin',
-				expectedReturnAt: pastReturnAt
+				expectedReturnAt: initialFutureReturnAt
 			});
 			expect(pendingLoanRes.loan.status).toBe('PENDING_APPROVAL');
+			await prisma.loan.update({
+				where: { id: pendingLoanRes.loan.id },
+				data: { expectedReturnAt: pastReturnAt }
+			});
 
 			// 1. Selama masih PENDING_APPROVAL, isOverdue wajib false di listLoans, getLoanDetail, dan getDashboardSummary
 			const listedBefore = await listLoans(borrower1, { pageSize: 20 });

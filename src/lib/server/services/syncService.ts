@@ -61,7 +61,9 @@ async function executeSingleOperation(
 				...rawPayload,
 				clientOpId: op.clientOpId
 			});
-			const res = await createLoan(actor, parsed, ip, tx);
+			const res = await createLoan(actor, parsed, ip, tx, {
+				referenceNow: clientCreatedAt
+			});
 			return {
 				loanId: res.loan.id,
 				status: res.loan.status,

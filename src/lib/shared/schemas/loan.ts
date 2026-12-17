@@ -32,7 +32,8 @@ export const uploadEvidenceMetaSchema = z.object({
 		.string()
 		.max(MAX_EVIDENCE_BASE64_CHARS, 'Ukuran data foto bukti melebihi batas maksimum 5 MB.')
 		.optional(),
-	mimeType: z.string().optional()
+	mimeType: z.string().optional(),
+	clientEvidenceKey: z.string().trim().min(4).max(160).nullable().optional()
 });
 
 export const accessoryCheckInputSchema = z.object({

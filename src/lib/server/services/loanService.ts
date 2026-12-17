@@ -55,7 +55,8 @@ export async function createLoan(
 	actor: PolicyUser | null | undefined,
 	input: z.infer<typeof createLoanSchema>,
 	ip?: string,
-	outerTx?: DbTx
+	outerTx?: DbTx,
+	options?: { referenceNow?: Date }
 ) {
 	if (!actor || actor.isActive === false) {
 		throw new AppError('UNAUTHENTICATED', 'Sesi login tidak valid.');
@@ -107,7 +108,19 @@ export async function createLoan(
 
 	const expectedReturnAt = new Date(input.expectedReturnAt);
 	if (Number.isNaN(expectedReturnAt.getTime())) {
-		throw new AppError('VALIDATION_ERROR', 'Tanggal rencana pengembalian tidak valid.');
+		throw new AppError('VALIDATION_ERROR', 'Tanggal rencana pengembalian tidak valid.', {
+			field: 'expectedReturnAt'
+		});
+	}
+
+	// R-04: Tolak tanggal rencana pengembalian di masa lalu (dengan toleransi 60 detik; untuk sync offline dibandingkan terhadap clientCreatedAt)
+	const referenceNow = options?.referenceNow ?? new Date();
+	if (expectedReturnAt.getTime() <= referenceNow.getTime() - 60_000) {
+		throw new AppError(
+			'VALIDATION_ERROR',
+			'Tanggal rencana pengembalian tidak boleh berada di masa lalu.',
+			{ field: 'expectedReturnAt' }
+		);
 	}
 
 	// Setiap item wajib punya bukti foto CHECKOUT tersendiri (satu Evidence hanya boleh dipakai sekali)
@@ -1174,13 +1187,23 @@ export async function listLoans(
 	const skip = (page - 1) * pageSize;
 	const now = new Date();
 
-	// Bagian 3.2: BORROWER hanya melihat miliknya, OFFICER melihat peminjaman yang ia tangani, ADMIN melihat semua
+	// Bagian 3.2 & R-09: BORROWER hanya melihat miliknya, OFFICER melihat peminjaman yang ia buat/pinjam atau tangani lewat Handover, ADMIN melihat semua
 	const roleWhere: Prisma.LoanWhereInput =
 		actor.role === 'ADMIN'
 			? {}
 			: actor.role === 'OFFICER'
 				? {
-						OR: [{ createdById: actor.id }, { borrowerId: actor.id }]
+						OR: [
+							{ createdById: actor.id },
+							{ borrowerId: actor.id },
+							{
+								handovers: {
+									some: {
+										OR: [{ giverId: actor.id }, { receiverId: actor.id }]
+									}
+								}
+							}
+						]
 					}
 				: { borrowerId: actor.id };
 
@@ -1257,10 +1280,15 @@ export async function getLoanDetail(actor: PolicyUser | null | undefined, loanId
 		throw new AppError('NOT_FOUND', 'Peminjaman tidak ditemukan.');
 	}
 
+	const handledByOfficer =
+		actor.role === 'OFFICER' &&
+		loan.handovers.some((h) => h.giverId === actor.id || h.receiverId === actor.id);
+
 	if (
 		!can(actor, 'loan:read', {
 			borrowerId: loan.borrowerId,
-			createdById: loan.createdById
+			createdById: loan.createdById,
+			handledByOfficer
 		})
 	) {
 		throw new AppError('FORBIDDEN', 'Anda tidak memiliki akses untuk melihat peminjaman ini.');

@@ -1,4 +1,4 @@
-import type { EvidencePurpose } from '@prisma/client';
+import { Prisma, type EvidencePurpose } from '@prisma/client';
 import { prisma } from '$lib/server/db';
 import { writeAuditLog, type DbTx } from '$lib/server/audit';
 import { lockEvidences } from '$lib/server/locks';
@@ -27,6 +27,29 @@ export async function uploadEvidence(
 	assertCan(actor, 'asset:read');
 	const currentUser = actor;
 	const { meta, fileBuffer } = params;
+	const clientEvidenceKey = meta.clientEvidenceKey?.trim() || null;
+
+	// R-06: Idempotensi terhadap retry unggah foto saat sinyal terputus — kembalikan Evidence yang sudah tersimpan tanpa menulis file ganda
+	if (clientEvidenceKey) {
+		const existingByKey = await prisma.evidence.findUnique({
+			where: { clientEvidenceKey }
+		});
+		if (existingByKey) {
+			if (existingByKey.userId !== currentUser.id) {
+				throw new AppError(
+					'DUPLICATE_OPERATION',
+					'Kunci bukti foto (clientEvidenceKey) sudah digunakan oleh pengguna lain.'
+				);
+			}
+			const existingSigned = createEvidenceSignedUrl(existingByKey.id, existingByKey.imageKey);
+			return {
+				evidence: existingByKey,
+				signedUrl: existingSigned.url,
+				signedUrlExpiresAt: existingSigned.expiresAt,
+				idempotentReplay: true
+			};
+		}
+	}
 
 	// BR-04: Foto bukti hanya boleh diambil lewat kamera aplikasi. Unggah dari galeri ditolak.
 	if (meta.captureSource.toUpperCase() !== 'CAMERA') {
@@ -154,6 +177,7 @@ export async function uploadEvidence(
 					purpose: meta.purpose,
 					imageKey,
 					userId: currentUser.id,
+					clientEvidenceKey,
 					takenAtDevice,
 					uploadedAtDevice,
 					receivedAtServer,
@@ -206,6 +230,24 @@ export async function uploadEvidence(
 		});
 	} catch (err) {
 		await deletePrivateEvidenceFile(imageKey);
+		if (
+			clientEvidenceKey &&
+			err instanceof Prisma.PrismaClientKnownRequestError &&
+			err.code === 'P2002'
+		) {
+			const raceExisting = await prisma.evidence.findUnique({
+				where: { clientEvidenceKey }
+			});
+			if (raceExisting && raceExisting.userId === currentUser.id) {
+				const raceSigned = createEvidenceSignedUrl(raceExisting.id, raceExisting.imageKey);
+				return {
+					evidence: raceExisting,
+					signedUrl: raceSigned.url,
+					signedUrlExpiresAt: raceSigned.expiresAt,
+					idempotentReplay: true
+				};
+			}
+		}
 		throw err;
 	}
 
@@ -214,7 +256,8 @@ export async function uploadEvidence(
 	return {
 		evidence: created,
 		signedUrl: signedUrl.url,
-		signedUrlExpiresAt: signedUrl.expiresAt
+		signedUrlExpiresAt: signedUrl.expiresAt,
+		idempotentReplay: false
 	};
 }
 

@@ -2,17 +2,28 @@ import { env } from '$env/dynamic/private';
 
 export const DEFAULT_CAPACITOR_ORIGINS = ['https://localhost', 'capacitor://localhost'] as const;
 
-/**
- * Mem-parsing daftar origin CORS yang diizinkan dari variabel lingkungan CORS_ALLOWED_ORIGINS.
- * Menolak penggunaan wildcard (*) sesuai Bagian 12 PROJECT_SPEC.md.
- */
-export function parseAllowedCorsOrigins(rawEnvValue?: string): Set<string> {
-	const raw = (
-		rawEnvValue ??
+let cachedEnvRaw: string | null = null;
+let cachedEnvOrigins: Set<string> | null = null;
+
+function resolveCurrentEnvCorsRaw(): string {
+	return (
 		process.env.CORS_ALLOWED_ORIGINS ??
 		env.CORS_ALLOWED_ORIGINS ??
 		DEFAULT_CAPACITOR_ORIGINS.join(',')
 	).trim();
+}
+
+/**
+ * Mem-parsing daftar origin CORS yang diizinkan dari variabel lingkungan CORS_ALLOWED_ORIGINS.
+ * Menolak penggunaan wildcard (*) sesuai Bagian 12 PROJECT_SPEC.md dan mem-cache hasil parsing (R-08).
+ */
+export function parseAllowedCorsOrigins(rawEnvValue?: string): Set<string> {
+	const isUsingLiveEnv = rawEnvValue === undefined;
+	const raw = isUsingLiveEnv ? resolveCurrentEnvCorsRaw() : rawEnvValue.trim();
+
+	if (isUsingLiveEnv && cachedEnvOrigins && cachedEnvRaw === raw) {
+		return cachedEnvOrigins;
+	}
 
 	const entries = raw
 		.split(',')
@@ -27,8 +38,16 @@ export function parseAllowedCorsOrigins(rawEnvValue?: string): Set<string> {
 		}
 	}
 
-	return new Set(entries);
+	const parsed = new Set(entries);
+	if (isUsingLiveEnv) {
+		cachedEnvRaw = raw;
+		cachedEnvOrigins = parsed;
+	}
+	return parsed;
 }
+
+// R-08: Validasi fail-fast saat modul pertama kali dimuat agar kesalahan konfigurasi wildcard terdeteksi sejak startup
+parseAllowedCorsOrigins();
 
 export function getCorsHeadersForOrigin(
 	requestOrigin: string | null | undefined,

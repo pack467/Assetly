@@ -211,9 +211,14 @@
 			12 * 60 * 1000
 		);
 
-		// Jalankan pengecekan retry antrean offline secara berkala tiap 10 detik saat online
+		// Jalankan pengecekan retry antrean offline secara berkala tiap 10 detik saat online (termasuk item SYNCING yang sempat terputus - R-01)
 		backgroundSyncInterval = setInterval(() => {
-			if (currentUser && navigator.onLine && !appUpdateNotice && queueSummary.pendingCount > 0) {
+			if (
+				currentUser &&
+				navigator.onLine &&
+				!appUpdateNotice &&
+				queueSummary.pendingCount + queueSummary.syncingCount > 0
+			) {
 				syncPendingOperations().catch(() => {});
 			}
 		}, 10_000);
