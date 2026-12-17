@@ -95,7 +95,10 @@ export async function uploadEvidence(
 	}
 
 	const receivedAtServer = new Date();
-	const riskContext = await loadUserEvidenceRiskContext(prisma, currentUser.id);
+	const riskContext = await loadUserEvidenceRiskContext(prisma, currentUser.id, {
+		referenceTakenAt: takenAtDevice,
+		referenceReceivedAt: receivedAtServer
+	});
 
 	const riskEvaluation = evaluateEvidenceRisk(
 		{

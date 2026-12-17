@@ -18,6 +18,7 @@ export interface RiskConfig {
 	clockSkewWarnSec: number;
 	clockSkewSuspiciousSec: number;
 	futureToleranceSec: number;
+	outOfOrderSyncGraceSec: number;
 	maxOfflineQueueSec: number;
 	offlineCaptureNoteMinSec: number;
 	maxAccuracyM: number;
@@ -31,6 +32,7 @@ export const DEFAULT_RISK_CONFIG: RiskConfig = {
 	clockSkewWarnSec: 300,
 	clockSkewSuspiciousSec: 3600,
 	futureToleranceSec: 60,
+	outOfOrderSyncGraceSec: 30 * 60, // toleransi 30 menit bila foto online baru terunggah lebih dulu saat sinyal pulih sebelum antrean offline selesai tersinkron
 	maxOfflineQueueSec: Number(process.env.RISK_MAX_OFFLINE_SEC) || 24 * 60 * 60, // batas wajar antrean offline (default 24 jam)
 	offlineCaptureNoteMinSec: 60, // tambahkan catatan informatif OFFLINE_CAPTURE bila mengantre >= 60 detik
 	maxAccuracyM: 5000,
@@ -154,11 +156,22 @@ export function evaluateEvidenceRisk(
 	);
 
 	const recent = context.recentUserEvidences ?? [];
-	const latestPrev = recent[0] ?? null;
-	const latestPrevEffectiveAt = latestPrev
-		? new Date(latestPrev.receivedAtServer.getTime() - (latestPrev.offlineDelaySec ?? 0) * 1000)
-		: null;
-	const latestPrevTakenAt = context.latestPreviousTakenAt ?? latestPrev?.takenAtDevice ?? null;
+	const causalTakenCutoffMs = input.takenAtDevice.getTime() + cfg.futureToleranceSec * 1000;
+	const establishedReceivedCutoffMs = receivedAt.getTime() - cfg.outOfOrderSyncGraceSec * 1000;
+
+	let latestPrevTakenAt: Date | null = null;
+	if (context.latestPreviousTakenAt !== undefined) {
+		latestPrevTakenAt = context.latestPreviousTakenAt;
+	} else {
+		for (const prev of recent) {
+			const prevReceivedMs = prev.receivedAtServer.getTime();
+			if (prevReceivedMs <= causalTakenCutoffMs || prevReceivedMs <= establishedReceivedCutoffMs) {
+				if (!latestPrevTakenAt || prev.takenAtDevice.getTime() > latestPrevTakenAt.getTime()) {
+					latestPrevTakenAt = prev.takenAtDevice;
+				}
+			}
+		}
+	}
 
 	// Syarat keabsahan klaim antrean offline (tanpa ketergantungan pada Session.lastSeenAt):
 	// 1) Jam HP saat unggah (uploadedAtDevice) konsisten dengan jam server (selisih <= clockSkewWarnSec)
@@ -276,24 +289,42 @@ export function evaluateEvidenceRisk(
 		}
 
 		// 6. IMPOSSIBLE_JUMP & 7. REPEATED_COORDS terhadap bukti sebelumnya milik user yang sama
-		if (recent.length > 0 && latestPrev && latestPrevEffectiveAt) {
-			const jumpDistanceM = calculateHaversineDistanceM(
-				lat,
-				lng,
-				latestPrev.latitude,
-				latestPrev.longitude
-			);
-			// Gunakan waktu pengambilan efektif yang sudah dibatasi (bukan receivedAtServer mentah)
-			const deltaSec = Math.max(
-				1,
-				Math.abs(effectiveCapturedAt.getTime() - latestPrevEffectiveAt.getTime()) / 1000
-			);
-			const speedKmh = (jumpDistanceM / deltaSec) * 3.6;
+		if (recent.length > 0) {
+			// Pilih titik bukti yang paling dekat secara waktu pengambilan efektif agar unggah offline out-of-order tetap akurat
+			let nearestPrev: PreviousEvidencePoint | null = null;
+			let nearestPrevEffectiveAt: Date | null = null;
+			let minAbsDeltaMs = Number.POSITIVE_INFINITY;
+			for (const candidate of recent) {
+				const candEffectiveAt = new Date(
+					candidate.receivedAtServer.getTime() - (candidate.offlineDelaySec ?? 0) * 1000
+				);
+				const absDelta = Math.abs(effectiveCapturedAt.getTime() - candEffectiveAt.getTime());
+				if (absDelta < minAbsDeltaMs) {
+					minAbsDeltaMs = absDelta;
+					nearestPrev = candidate;
+					nearestPrevEffectiveAt = candEffectiveAt;
+				}
+			}
 
-			// Abaikan jitter kecil (< 500 m) agar selisih detik singkat tidak dianggap lompatan
-			if (jumpDistanceM > 500 && speedKmh > cfg.maxSpeedKmh) {
-				reasons.push('IMPOSSIBLE_JUMP');
-				riskLevel = elevateLevel(riskLevel, 'SUSPICIOUS');
+			if (nearestPrev && nearestPrevEffectiveAt) {
+				const jumpDistanceM = calculateHaversineDistanceM(
+					lat,
+					lng,
+					nearestPrev.latitude,
+					nearestPrev.longitude
+				);
+				// Gunakan waktu pengambilan efektif yang sudah dibatasi (bukan receivedAtServer mentah)
+				const deltaSec = Math.max(
+					1,
+					Math.abs(effectiveCapturedAt.getTime() - nearestPrevEffectiveAt.getTime()) / 1000
+				);
+				const speedKmh = (jumpDistanceM / deltaSec) * 3.6;
+
+				// Abaikan jitter kecil (< 500 m) agar selisih detik singkat tidak dianggap lompatan
+				if (jumpDistanceM > 500 && speedKmh > cfg.maxSpeedKmh) {
+					reasons.push('IMPOSSIBLE_JUMP');
+					riskLevel = elevateLevel(riskLevel, 'SUSPICIOUS');
+				}
 			}
 
 			// REPEATED_COORDS: koordinat identik sampai 6 desimal >= 3 kali berturut-turut di lokasi berbeda
@@ -377,13 +408,46 @@ export async function loadRecentUserEvidencesForRisk(
  */
 export async function loadUserEvidenceRiskContext(
 	tx: DbTx,
-	userId: string
+	userId: string,
+	options?: {
+		referenceTakenAt?: Date;
+		referenceReceivedAt?: Date;
+		futureToleranceSec?: number;
+		outOfOrderSyncGraceSec?: number;
+	}
 ): Promise<EvidenceRiskContext> {
+	const causalFilter = options?.referenceTakenAt
+		? {
+				OR: [
+					{
+						receivedAtServer: {
+							lte: new Date(
+								options.referenceTakenAt.getTime() +
+									(options.futureToleranceSec ?? DEFAULT_RISK_CONFIG.futureToleranceSec) * 1000
+							)
+						}
+					},
+					{
+						receivedAtServer: {
+							lte: new Date(
+								(options.referenceReceivedAt ?? new Date()).getTime() -
+									(options.outOfOrderSyncGraceSec ?? DEFAULT_RISK_CONFIG.outOfOrderSyncGraceSec) *
+										1000
+							)
+						}
+					}
+				]
+			}
+		: {};
+
 	const [recentUserEvidences, latestAnyEvidence] = await Promise.all([
 		loadRecentUserEvidencesForRisk(tx, userId),
 		tx.evidence.findFirst({
-			where: { userId },
-			orderBy: { receivedAtServer: 'desc' },
+			where: {
+				userId,
+				...causalFilter
+			},
+			orderBy: options?.referenceTakenAt ? { takenAtDevice: 'desc' } : { receivedAtServer: 'desc' },
 			select: {
 				takenAtDevice: true
 			}

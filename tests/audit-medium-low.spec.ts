@@ -7,6 +7,7 @@ import { hashPassword } from '../src/lib/server/auth/password';
 import { signAccessToken } from '../src/lib/server/auth/tokens';
 import type { PolicyUser } from '../src/lib/server/policy';
 import { processSyncBatch } from '../src/lib/server/services/syncService';
+import { uploadEvidence } from '../src/lib/server/services/evidenceService';
 import { createMobileApiClient } from '../src/lib/client/api';
 import { createMemoryTokenStorage } from '../src/lib/client/tokenStorage';
 import { createMemoryOfflineQueueStorage } from '../src/lib/client/offlineQueue';
@@ -335,6 +336,130 @@ describe('Audit Sisa Temuan SEDANG (S-02, S-06, S-07, S-09, S-10) & RENDAH (R-01
 			expect(heldItem?.retryCount).toBe(0);
 			// Foto base64 masih utuh tersimpan di antrean sampai aplikasi diperbarui
 			expect(heldItem?.pendingEvidence?.imageBase64.length).toBeGreaterThan(0);
+		});
+	});
+
+	describe('[S-07] Risiko Foto Offline: Cegah False Positive CLOCK_SKEW / CLOCK_SKEW_LARGE saat Foto Offline Tersinkron Setelah Foto Online Baru', () => {
+		const VALID_JPEG = Buffer.from([
+			0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00,
+			0x48, 0x00, 0x48, 0x00, 0x00, 0xff, 0xd9
+		]);
+
+		it('menilai foto offline A (diambil 90 menit lalu) yang terunggah SETELAH foto online B sebagai NORMAL + OFFLINE_CAPTURE tanpa false positive CLOCK_SKEW_LARGE', async () => {
+			const suffix = randomUUID().slice(0, 8);
+			const pwdHash = await hashPassword('AuditS07!2026');
+			const adminDb = await prisma.user.create({
+				data: {
+					name: `Admin S07 ${suffix}`,
+					email: `admin-s07-${suffix}@itam.local`,
+					passwordHash: pwdHash,
+					role: 'ADMIN',
+					isActive: true
+				}
+			});
+			const adminActor: PolicyUser = { id: adminDb.id, role: 'ADMIN', isActive: true };
+
+			const loc = await prisma.location.create({
+				data: {
+					name: `Lokasi S07 ${suffix}`,
+					latitude: -6.2001,
+					longitude: 106.8167,
+					radiusM: 150,
+					isActive: true
+				}
+			});
+
+			// 0. Bukti awal P0 3 jam lalu (diterima server 3 jam lalu) untuk memastikan batas kausalitas lama tetap terjaga
+			const threeHoursAgo = new Date(Date.now() - 3 * 3600 * 1000);
+			await prisma.evidence.create({
+				data: {
+					purpose: 'CHECKOUT',
+					imageKey: `evidence/s07-p0-${suffix}.jpg`,
+					userId: adminActor.id,
+					takenAtDevice: threeHoursAgo,
+					uploadedAtDevice: threeHoursAgo,
+					receivedAtServer: threeHoursAgo,
+					clockSkewSec: 0,
+					rawClockSkewSec: 0,
+					offlineDelaySec: 0,
+					gpsAvailable: true,
+					latitude: -6.2001,
+					longitude: 106.8167,
+					accuracyM: 10,
+					isMockLocation: false,
+					locationId: loc.id,
+					riskLevel: 'NORMAL',
+					riskReasons: []
+				}
+			});
+
+			// 1. Sinyal kembali: petugas mengambil dan langsung mengunggah foto online B sekarang
+			const nowB = new Date();
+			const onlinePhotoB = await uploadEvidence(adminActor, {
+				meta: {
+					purpose: 'CHECKOUT',
+					captureSource: 'CAMERA',
+					takenAtDevice: nowB.toISOString(),
+					uploadedAtDevice: nowB.toISOString(),
+					gpsAvailable: true,
+					latitude: -6.20012,
+					longitude: 106.81672,
+					accuracyM: 8,
+					isMockLocation: false,
+					locationId: loc.id,
+					mimeType: 'image/jpeg'
+				},
+				fileBuffer: VALID_JPEG
+			});
+			expect(onlinePhotoB.evidence.riskLevel).toBe('NORMAL');
+
+			// 2. Sesaat kemudian, antrean sinkronisasi mengunggah foto offline A yang jujur diambil 90 menit lalu
+			const takenOffline90mAgo = new Date(Date.now() - 90 * 60 * 1000);
+			const uploadedNowA = new Date();
+			const offlinePhotoA = await uploadEvidence(adminActor, {
+				meta: {
+					purpose: 'RETURN',
+					captureSource: 'CAMERA',
+					takenAtDevice: takenOffline90mAgo.toISOString(),
+					uploadedAtDevice: uploadedNowA.toISOString(),
+					gpsAvailable: true,
+					latitude: -6.20015,
+					longitude: 106.81675,
+					accuracyM: 9,
+					isMockLocation: false,
+					locationId: loc.id,
+					mimeType: 'image/jpeg'
+				},
+				fileBuffer: VALID_JPEG
+			});
+
+			expect(offlinePhotoA.evidence.riskLevel).toBe('NORMAL');
+			expect(offlinePhotoA.evidence.riskReasons).toContain('OFFLINE_CAPTURE');
+			expect(offlinePhotoA.evidence.riskReasons).not.toContain('CLOCK_SKEW');
+			expect(offlinePhotoA.evidence.riskReasons).not.toContain('CLOCK_SKEW_LARGE');
+
+			// 3. Sebaliknya, bila foto baru diklaim diambil 4 jam lalu (LEBIH TUA dari P0 yang sudah diterima server 3 jam lalu),
+			//    urutan kausalitas melanggar bukti P0 -> wajib tetap ditandai CLOCK_SKEW_LARGE (SUSPICIOUS)!
+			const backdatedBeforeP0 = new Date(Date.now() - 4 * 3600 * 1000);
+			const forgedBackdated = await uploadEvidence(adminActor, {
+				meta: {
+					purpose: 'CHECKOUT',
+					captureSource: 'CAMERA',
+					takenAtDevice: backdatedBeforeP0.toISOString(),
+					uploadedAtDevice: new Date().toISOString(),
+					gpsAvailable: true,
+					latitude: -6.20015,
+					longitude: 106.81675,
+					accuracyM: 9,
+					isMockLocation: false,
+					locationId: loc.id,
+					mimeType: 'image/jpeg'
+				},
+				fileBuffer: VALID_JPEG
+			});
+
+			expect(forgedBackdated.evidence.riskLevel).toBe('SUSPICIOUS');
+			expect(forgedBackdated.evidence.riskReasons).toContain('CLOCK_SKEW_LARGE');
 		});
 	});
 });
