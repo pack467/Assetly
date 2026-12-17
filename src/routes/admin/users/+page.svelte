@@ -2,7 +2,12 @@
 	import { onMount } from 'svelte';
 	import { RoleLabels } from '$lib/shared/enums';
 
+	import { masterOptions, type Option } from '$lib/client/cmdb';
+	let departments = $state<Option[]>([]),
+		departmentId = $state('');
 	interface UserItem {
+		departmentId: string | null;
+		department: { name: string } | null;
 		id: string;
 		name: string;
 		email: string;
@@ -86,6 +91,7 @@
 
 	function startEdit(u: UserItem) {
 		editingId = u.id;
+		departmentId = u.departmentId ?? '';
 		name = u.name;
 		email = u.email;
 		password = '';
@@ -98,6 +104,7 @@
 
 	function resetForm() {
 		editingId = null;
+		departmentId = '';
 		name = '';
 		email = '';
 		password = '';
@@ -118,7 +125,14 @@
 				const res = await fetch('/api/v1/users', {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ name, email, password, role, isActive })
+					body: JSON.stringify({
+						name,
+						email,
+						password,
+						role,
+						isActive,
+						departmentId: departmentId || null
+					})
 				});
 				const data = await res.json();
 				if (!res.ok) {
@@ -136,6 +150,7 @@
 					body: JSON.stringify({
 						name,
 						role,
+						departmentId: departmentId || null,
 						isActive,
 						...(password.trim() ? { password } : {}),
 						...(regenerateTotp ? { regenerateTotp: true } : {})
@@ -190,6 +205,9 @@
 	}
 
 	onMount(() => {
+		masterOptions('departments/lookup')
+			.then((rows) => (departments = rows))
+			.catch(() => (errorMsg = 'Departemen gagal dimuat.'));
 		loadUsers();
 	});
 </script>
@@ -288,6 +306,19 @@
 				<input type="checkbox" bind:checked={isActive} class="rounded border-slate-300" />
 				<span>Akun Aktif</span>
 			</label>
+			<label class="block text-sm"
+				>Departemen<select
+					class="mt-1 w-full rounded-lg border border-slate-300 p-2"
+					bind:value={departmentId}
+				>
+					<option value="">Tanpa departemen</option>
+					{#if departmentId && !departments.some((d) => d.id === departmentId)}<option
+							value={departmentId}>Pertahankan departemen lama</option
+						>{/if}
+					{#each departments as d (d.id)}<option value={d.id}>{d.code} · {d.name}</option
+						>{/each}</select
+				></label
+			>
 			{#if editingId && role === 'ADMIN'}
 				<label class="flex items-center gap-2 text-sm text-amber-800">
 					<input type="checkbox" bind:checked={regenerateTotp} class="rounded border-amber-400" />
@@ -389,7 +420,10 @@
 											<div class="font-medium text-slate-900">{u.name}</div>
 											<div class="text-xs text-slate-500">{u.email}</div>
 										</td>
-										<td class="px-4 py-3 text-slate-700">{RoleLabels[u.role]}</td>
+										<td class="px-4 py-3 text-slate-700"
+											>{RoleLabels[u.role]}
+											<div class="text-xs">{u.department?.name ?? ''}</div></td
+										>
 										<td class="px-4 py-3">
 											{#if u.isActive}
 												<span

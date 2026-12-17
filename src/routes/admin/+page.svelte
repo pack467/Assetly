@@ -7,6 +7,44 @@
 		type AssetStatusKey
 	} from '$lib/shared/enums';
 
+	import { adminRequest, wibDate } from '$lib/client/cmdb';
+	let warranties = $state<{
+		items: { id: string; code: string; warrantyExpiresAt: string }[];
+		pagination: { total: number };
+	} | null>(null);
+	let warrantyNotice = $state(''),
+		running = $state(false);
+	async function loadWarranties() {
+		try {
+			warranties = await adminRequest('assets/warranties?days=30&pageSize=5');
+		} catch {
+			warrantyNotice = 'Garansi gagal dimuat.';
+		}
+	}
+	async function triggerWarranty() {
+		running = true;
+		try {
+			const data = await adminRequest('admin/jobs', 'POST', { jobName: 'WARRANTY_EXPIRY' });
+			const result = data.results.WARRANTY_EXPIRY;
+			warrantyNotice = result.ok
+				? 'Terkirim ' +
+					result.summary.sent +
+					', gagal ' +
+					result.summary.failed +
+					', dilewati ' +
+					result.summary.skipped +
+					'.'
+				: 'Job gagal.';
+			await loadWarranties();
+		} catch (e) {
+			warrantyNotice = String(e);
+		} finally {
+			running = false;
+		}
+	}
+	onMount(() => {
+		void loadWarranties();
+	});
 	interface DashboardSummary {
 		totalAssets: number;
 		assetsByStatus: Record<string, number>;
@@ -96,6 +134,22 @@
 		</div>
 	{/if}
 
+	<section class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">
+		<div class="flex flex-wrap items-center justify-between gap-3">
+			<a class="font-bold underline" href="/admin/assets?warrantyDays=30"
+				>Garansi berakhir dalam 30 hari · {warranties?.pagination.total ?? '…'} aset</a
+			>
+			<button
+				class="rounded-lg border border-amber-300 bg-white px-3 py-2"
+				disabled={running}
+				onclick={triggerWarranty}>Periksa &amp; kirim pengingat</button
+			>
+		</div>
+		{#each warranties?.items ?? [] as item (item.id)}<span class="mr-4 inline-block"
+				>{item.code} · {wibDate(item.warrantyExpiresAt)} WIB</span
+			>{/each}
+		<p role="status">{warrantyNotice}</p>
+	</section>
 	{#if loading || !summary}
 		<p class="text-sm text-slate-500">Memuat ringkasan dashboard...</p>
 	{:else}

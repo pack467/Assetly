@@ -21,6 +21,27 @@
 		type LocationCandidate
 	} from '$lib/shared/mobile/watermark';
 
+	import { specs, wibDate } from '$lib/shared/specs';
+	let staff = $state(false),
+		online = $state(true),
+		technical = $state<Record<string, string> | null>(null),
+		technicalNotice = $state('');
+	async function showTechnical(id: string) {
+		technicalNotice = 'Memuat…';
+		try {
+			const res = await mobileApi.get('/api/v1/assets/' + id + '/profile?view=technical');
+			if (!res.ok) throw new Error();
+			const { profile } = await res.json();
+			if (online && staff && scanData?.asset.id === id)
+				technical = Object.fromEntries(Object.keys(specs).map((k) => [k, profile[k]]));
+			technicalNotice = '';
+		} catch {
+			technicalNotice = 'Profil tidak tersedia. Periksa koneksi dan hak akses.';
+		}
+	}
+	onMount(() => {
+		online = navigator.onLine;
+	});
 	interface AssetScanPayload {
 		asset: {
 			id: string;
@@ -234,6 +255,8 @@
 	async function loadAssetAndMeta() {
 		loading = true;
 		errorMsg = '';
+		staff = false;
+		technical = null;
 		const codeParam = (page.params.code ?? '').trim();
 		const cacheKey = `itam_asset_cache_${codeParam.toUpperCase()}`;
 
@@ -246,6 +269,7 @@
 
 			if (meRes.ok) {
 				const meData = await meRes.json();
+				staff = ['ADMIN', 'OFFICER'].includes(meData.user?.role);
 				currentUserName = meData.user?.name || 'Pengguna';
 				try {
 					sessionStorage.setItem('itam_user_name_cache', currentUserName);
@@ -720,6 +744,15 @@
 	});
 </script>
 
+<svelte:window
+	onoffline={() => {
+		online = false;
+		technical = null;
+		technicalNotice = '';
+	}}
+	ononline={() => (online = true)}
+/>
+
 <div class="space-y-4">
 	<div class="flex items-center justify-between">
 		<a href="/m/scan" class="text-xs font-bold text-slate-700 underline">
@@ -863,6 +896,29 @@
 
 			<!-- TOMBOL AKSI SESUAI allowedActions (Bagian 7.1 Langkah 2 & 8.1) -->
 			{#if activeMode === 'info'}
+				{#if staff && online && !isFromOfflineCache}
+					{@const assetId = scanData.asset.id}
+					<section class="rounded-xl border border-slate-200 bg-white p-4 text-sm">
+						<button
+							class="font-semibold text-blue-800"
+							onclick={() => (technical ? (technical = null) : showTechnical(assetId))}
+							>{technical ? 'Tutup spesifikasi' : 'Lihat spesifikasi teknis'}</button
+						>
+						<p role="status">{technicalNotice}</p>
+						{#if technical}<dl>
+								{#each Object.entries(specs) as [k, label] (k)}<div
+										class="flex justify-between gap-2 py-1"
+									>
+										<dt>{label}</dt>
+										<dd class="break-all">
+											{technical[k] && k.endsWith('At')
+												? wibDate(technical[k])
+												: (technical[k] ?? '—')}
+										</dd>
+									</div>{/each}
+							</dl>{/if}
+					</section>
+				{/if}
 				{#if scanData.allowedActions.includes('BORROW')}
 					<button
 						type="button"

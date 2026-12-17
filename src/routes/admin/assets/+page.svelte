@@ -89,6 +89,9 @@
 	let successMsg = $state('');
 
 	// Filter & pencarian manual
+	import AssetProfile from '$lib/client/AssetProfile.svelte';
+	let profileAsset = $state<AssetItem | null>(null),
+		warrantyOnly = $state(false);
 	let filterSearch = $state('');
 	let filterStatus = $state('');
 	let filterCategoryId = $state('');
@@ -150,6 +153,7 @@
 				page: String(page),
 				pageSize: '20'
 			});
+			if (warrantyOnly) params.set('warrantyDays', '30');
 			if (filterSearch.trim()) params.set('search', filterSearch.trim());
 			if (filterStatus) params.set('status', filterStatus);
 			if (filterCategoryId) params.set('categoryId', filterCategoryId);
@@ -351,12 +355,18 @@
 	}
 
 	onMount(async () => {
+		warrantyOnly = new URLSearchParams(window.location.search).get('warrantyDays') === '30';
 		await loadMasterOptions();
 		await loadAssets();
 	});
 </script>
 
 <div class="space-y-6">
+	{#if profileAsset}{#key profileAsset.id}<AssetProfile
+				asset={profileAsset}
+				close={() => (profileAsset = null)}
+				refresh={loadAssets}
+			/>{/key}{/if}
 	<div class="flex flex-wrap items-center justify-between gap-4 print:hidden">
 		<div>
 			<h1 class="text-2xl font-bold text-slate-900">Master Barang, Impor CSV, & Cetak QR</h1>
@@ -808,6 +818,17 @@
 		class="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:grid-cols-5 print:hidden"
 	>
 		<div class="sm:col-span-2">
+			<label class="flex items-center gap-2 text-sm"
+				><input
+					type="checkbox"
+					checked={warrantyOnly}
+					onchange={(event) => {
+						warrantyOnly = event.currentTarget.checked;
+						page = 1;
+						void loadAssets();
+					}}
+				/> Garansi berakhir dalam 30 hari</label
+			>
 			<label for="f-search" class="block text-xs font-medium text-slate-600">
 				Pencarian Manual (Kode AST-xxxx, Nama, Nomor Seri)
 			</label>
@@ -926,6 +947,14 @@
 									>
 										Ubah
 									</button>
+									<button
+										type="button"
+										class="text-xs font-semibold text-blue-700"
+										onclick={() => {
+											profileAsset = item;
+											window.scrollTo({ top: 0 });
+										}}>Profil &amp; garansi</button
+									>
 									{#if getAllowedAdminSpecialStatusTargets(item.status).length > 0}
 										<button
 											type="button"
